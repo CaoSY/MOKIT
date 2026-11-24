@@ -15,7 +15,15 @@ from mokit.nn.modules.module import Module
 from mokit.types import DType
 
 
-class FeedForward(Module):
+class FeedForwardBase(Module):
+    """The base class for feed-forward networks that apply one set of weights to all input rows."""
+
+    @dataclass(frozen=True, slots=True, kw_only=True)
+    class Config[OwnerType: FeedForwardBase](Configurable.Config[OwnerType]):
+        """The base config of ``FeedForwardBase``."""
+
+
+class FeedForward(FeedForwardBase):
     r"""
     A feed-forward network with an activation between two linear projections.
 
@@ -60,7 +68,7 @@ class FeedForward(Module):
     """
 
     @dataclass(frozen=True, slots=True, kw_only=True)
-    class Config(Configurable.Config["FeedForward"]):
+    class Config(FeedForwardBase.Config["FeedForward"]):
         """
         The config of ``FeedForward``.
 
@@ -114,7 +122,7 @@ class FeedForward(Module):
         return self.down_proj(self.activation(self.up_proj(input)))
 
 
-class GatedFeedForward(Module):
+class GatedFeedForward(FeedForwardBase):
     r"""
     A gated feed-forward network with a fused gate and up projection.
 
@@ -168,7 +176,7 @@ class GatedFeedForward(Module):
     """
 
     @dataclass(frozen=True, slots=True, kw_only=True)
-    class Config(Configurable.Config["GatedFeedForward"]):
+    class Config(FeedForwardBase.Config["GatedFeedForward"]):
         """
         The config of ``GatedFeedForward``.
 
@@ -223,7 +231,15 @@ class GatedFeedForward(Module):
         return self.down_proj(self.activation(gate) * up)
 
 
-class GroupedFeedForward(Module):
+class GroupedFeedForwardBase(Module):
+    """The base class for feed-forward networks that apply one set of weights per group."""
+
+    @dataclass(frozen=True, slots=True, kw_only=True)
+    class Config[OwnerType: GroupedFeedForwardBase](Configurable.Config[OwnerType]):
+        """The base config of ``GroupedFeedForwardBase``."""
+
+
+class GroupedFeedForward(GroupedFeedForwardBase):
     r"""
     A feed-forward network with a separate weight per group.
 
@@ -283,7 +299,7 @@ class GroupedFeedForward(Module):
     """
 
     @dataclass(frozen=True, slots=True, kw_only=True)
-    class Config(Configurable.Config["GroupedFeedForward"]):
+    class Config(GroupedFeedForwardBase.Config["GroupedFeedForward"]):
         """
         The config of ``GroupedFeedForward``.
 
@@ -366,7 +382,7 @@ class GroupedFeedForward(Module):
         return self.down_proj(hidden, offs=offs, out_dtype=down_out_dtype)
 
 
-class GatedGroupedFeedForward(Module):
+class GatedGroupedFeedForward(GroupedFeedForwardBase):
     r"""
     A gated feed-forward network with a separate fused weight per group.
 
@@ -430,7 +446,7 @@ class GatedGroupedFeedForward(Module):
     """
 
     @dataclass(frozen=True, slots=True, kw_only=True)
-    class Config(Configurable.Config["GatedGroupedFeedForward"]):
+    class Config(GroupedFeedForwardBase.Config["GatedGroupedFeedForward"]):
         """
         The config of ``GatedGroupedFeedForward``.
 
