@@ -81,6 +81,23 @@ Follow Python's variance rule: parameters are contravariant, returns are covaria
 These rules may be violated deliberately for API, performance, or compatibility
 reasons. Leave a short note explaining the exception if the reason is not obvious.
 
+### Class variables — access through the class
+
+A `ClassVar` must be read through the class object, not through an instance: use
+`type(self).name`, `cls.name`, or `ClassName.name`, never `self.name`. This makes the class-level state explicit and avoids instance state — a
+`__dict__` entry or a slot — shadowing the class value.
+
+When a type checker needs the value narrowed, read it into a local first:
+
+```python
+owner = type(self)._owner
+if owner is None:
+    raise NotImplementedError
+owner(...)
+```
+
+A check on one `type(self).name` expression does not narrow a second one.
+
 ### How to organize unit tests
 
 Tests live under `tests/`, mirroring the `mokit/` package layout.
