@@ -35,7 +35,7 @@ class Linear(torch.nn.Linear, Module):
         Initialize the linear layer from its config.
 
         Args:
-            config: The config of this layer.
+            config: The config of ``Linear``.
 
         """
         super().__init__(
@@ -47,7 +47,7 @@ class Linear(torch.nn.Linear, Module):
         )
 
 
-class BatchedLinear(torch.nn.Module):
+class BatchedLinear(Module):
     r"""
     Apply an affine linear transformation with a separate weight per batch.
 
@@ -55,13 +55,7 @@ class BatchedLinear(torch.nn.Module):
     :math:`b`. The weight and bias are independent for each batch element.
 
     Args:
-        batches: Number of independent weight matrices, must be > 0.
-        in_features: Size of each input sample, must be > 0.
-        out_features: Size of each output sample, must be > 0.
-        bias: If set to ``False``, the layer will not learn an additive bias.
-            Default: ``True``
-        device: The device of the parameters. Default: ``None``
-        dtype: The dtype of the parameters. Default: ``None``
+        config: The config of ``BatchedLinear``.
 
     Shape:
         - Input: :math:`(B, *, H_\text{in})`, where :math:`B` must equal
@@ -100,7 +94,7 @@ class BatchedLinear(torch.nn.Module):
 
     Examples::
 
-        >>> m = BatchedLinear(4, 20, 30)
+        >>> m = BatchedLinear.Config(batches=4, in_features=20, out_features=30).build()
         >>> input = torch.randn(4, 128, 20)
         >>> output = m(input)
         >>> print(output.size())
@@ -108,42 +102,46 @@ class BatchedLinear(torch.nn.Module):
 
     """
 
-    __constants__: ClassVar[list[str]] = ["batches", "in_features", "out_features"]
-    batches: int
-    in_features: int
-    out_features: int
-    weight: torch.Tensor
-    bias: torch.Tensor | None
-
-    def __init__(
-        self: Self,
-        batches: int,
-        in_features: int,
-        out_features: int,
-        bias: bool = True,
-        device: Device = None,
-        dtype: torch.dtype | None = None,
-    ) -> None:
+    @dataclass(frozen=True, slots=True, kw_only=True)
+    class Config(Configurable.Config["BatchedLinear"]):
         """
-        Initialize the batched linear layer.
+        The config of ``BatchedLinear``.
 
-        Args:
+        Attributes:
             batches: Number of independent weight matrices, must be > 0.
             in_features: Size of each input sample, must be > 0.
             out_features: Size of each output sample, must be > 0.
-            bias: If ``False``, the layer will not learn an additive bias.
-            device: The device of the parameters.
-            dtype: The dtype of the parameters.
+            bias: If ``False``, the layer will not learn an additive bias. Defaults to ``True``.
+            device: The device of the parameters. Defaults to ``None``.
+            dtype: The dtype of the parameters. Defaults to ``None``.
 
         """
-        factory_kwargs = {"device": device, "dtype": dtype}
+
+        batches: int
+        in_features: int
+        out_features: int
+        bias: bool = True
+        device: Device = None
+        dtype: DType = None
+
+    def __init__(self: Self, config: BatchedLinear.Config) -> None:
+        """
+        Initialize the batched linear layer from its config.
+
+        Args:
+            config: The config of ``BatchedLinear``.
+
+        """
+        factory_kwargs = {"device": config.device, "dtype": config.dtype}
         super().__init__()
-        self.batches = batches
-        self.in_features = in_features
-        self.out_features = out_features
-        self.weight = torch.nn.Parameter(torch.empty((batches * out_features, in_features), **factory_kwargs))
-        if bias:
-            self.bias = torch.nn.Parameter(torch.empty(batches * out_features, **factory_kwargs))
+        self.batches = config.batches
+        self.in_features = config.in_features
+        self.out_features = config.out_features
+
+        total_out_features = config.batches * config.out_features
+        self.weight = torch.nn.Parameter(torch.empty((total_out_features, config.in_features), **factory_kwargs))
+        if config.bias:
+            self.bias = torch.nn.Parameter(torch.empty(total_out_features, **factory_kwargs))
         else:
             self.register_parameter("bias", None)
         self.reset_parameters()
