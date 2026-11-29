@@ -561,14 +561,41 @@ def test_gated_feed_forward_forward_backward_reaches_activation_parameters() -> 
 # ------------------------------------------------------------------------------
 
 
-def test_grouped_feed_forward_init_stores_dimensions_and_projections() -> None:
-    """Test that __init__ stores the dimensions and creates both projections."""
-    module = GroupedFeedForward(3, 8, 16, 4)
+def _build_grouped_feed_forward(
+    num_groups: int = 3,
+    in_features: int = 8,
+    hidden_features: int = 16,
+    out_features: int = 4,
+    *,
+    activation: Configurable.Config | None = None,
+    up_bias: bool = True,
+    down_bias: bool = True,
+    dtype: DType = None,
+) -> GroupedFeedForward:
+    """Build a grouped feed-forward network from per-projection configs."""
+    up_proj = GroupedLinear.Config(
+        num_groups=num_groups,
+        in_features=in_features,
+        out_features=hidden_features,
+        bias=up_bias,
+        dtype=dtype,
+    )
+    down_proj = GroupedLinear.Config(
+        num_groups=num_groups,
+        in_features=hidden_features,
+        out_features=out_features,
+        bias=down_bias,
+        dtype=dtype,
+    )
+    if activation is None:
+        return GroupedFeedForward.Config(up_proj=up_proj, down_proj=down_proj).build()
+    return GroupedFeedForward.Config(up_proj=up_proj, activation=activation, down_proj=down_proj).build()
 
-    assert module.num_groups == 3
-    assert module.in_features == 8
-    assert module.hidden_features == 16
-    assert module.out_features == 4
+
+def test_grouped_feed_forward_init_builds_projections() -> None:
+    """Test that __init__ builds both projections from their configs."""
+    module = _build_grouped_feed_forward(3, 8, 16, 4)
+
     assert isinstance(module.up_proj, GroupedLinear)
     assert module.up_proj.num_groups == 3
     assert module.up_proj.in_features == 8
@@ -581,38 +608,31 @@ def test_grouped_feed_forward_init_stores_dimensions_and_projections() -> None:
 
 def test_grouped_feed_forward_init_registers_default_activation() -> None:
     """Test that the default activation is a registered SiLU module."""
-    module = GroupedFeedForward(3, 8, 16, 4)
+    module = _build_grouped_feed_forward(3, 8, 16, 4)
 
-    assert isinstance(module.activation, torch.nn.SiLU)
+    assert isinstance(module.activation, SiLU)
     assert dict(module.named_modules())["activation"] is module.activation
 
 
 def test_grouped_feed_forward_init_creates_distinct_default_activations() -> None:
     """Test that each module owns its activation instance."""
-    first = GroupedFeedForward(3, 8, 16, 4)
-    second = GroupedFeedForward(3, 8, 16, 4)
+    first = _build_grouped_feed_forward(3, 8, 16, 4)
+    second = _build_grouped_feed_forward(3, 8, 16, 4)
 
     assert first.activation is not second.activation
 
 
-def test_grouped_feed_forward_init_builds_activation_from_factory() -> None:
-    """Test that activation accepts a module type."""
-    module = GroupedFeedForward(3, 8, 16, 4, activation=torch.nn.GELU)
+def test_grouped_feed_forward_init_builds_activation_from_config() -> None:
+    """Test that a configured activation is built and registered."""
+    module = _build_grouped_feed_forward(3, 8, 16, 4, activation=SiLU.Config(inplace=True))
 
-    assert isinstance(module.activation, torch.nn.GELU)
-
-
-def test_grouped_feed_forward_init_configures_activation_from_partial() -> None:
-    """Test that a partial factory can configure the activation."""
-    module = GroupedFeedForward(3, 8, 16, 4, activation=partial(torch.nn.SiLU, inplace=True))
-
-    assert isinstance(module.activation, torch.nn.SiLU)
+    assert isinstance(module.activation, SiLU)
     assert module.activation.inplace
 
 
 def test_grouped_feed_forward_init_default_bias_applies_to_both_projections() -> None:
     """Test that the default bias appears on both projections."""
-    module = GroupedFeedForward(3, 8, 16, 4)
+    module = _build_grouped_feed_forward(3, 8, 16, 4)
 
     assert module.up_proj.bias is not None
     assert module.up_proj.bias.shape == (48,)
@@ -622,7 +642,7 @@ def test_grouped_feed_forward_init_default_bias_applies_to_both_projections() ->
 
 def test_grouped_feed_forward_init_no_bias_removes_both_projection_biases() -> None:
     """Test that bias=False removes the bias from both projections."""
-    module = GroupedFeedForward(3, 8, 16, 4, bias=False)
+    module = _build_grouped_feed_forward(3, 8, 16, 4, up_bias=False, down_bias=False)
 
     assert module.up_proj.bias is None
     assert module.down_proj.bias is None
@@ -630,29 +650,44 @@ def test_grouped_feed_forward_init_no_bias_removes_both_projection_biases() -> N
 
 
 @pytest.mark.parametrize(
-    "bias",
+    ("up_bias", "down_bias"),
     [(True, False), (False, True), (False, False)],
     ids=["up_only", "down_only", "neither"],
 )
-def test_grouped_feed_forward_init_applies_tuple_bias_per_projection(bias: tuple[bool, bool]) -> None:
-    """Test that a two-element tuple sets each projection's bias separately."""
-    module = GroupedFeedForward(3, 8, 16, 4, bias=bias)
+def test_grouped_feed_forward_init_applies_bias_per_projection(up_bias: bool, down_bias: bool) -> None:
+    """Test that each projection's bias follows its own config."""
+    module = _build_grouped_feed_forward(3, 8, 16, 4, up_bias=up_bias, down_bias=down_bias)
 
-    assert (module.up_proj.bias is not None) is bias[0]
-    assert (module.down_proj.bias is not None) is bias[1]
-    assert ("down_proj.bias" in module.state_dict()) is bias[1]
+    assert (module.up_proj.bias is not None) is up_bias
+    assert (module.down_proj.bias is not None) is down_bias
+    assert ("down_proj.bias" in module.state_dict()) is down_bias
 
 
-@pytest.mark.parametrize("bias", [(), (True,), (True, False, True)], ids=["empty", "one", "three"])
-def test_grouped_feed_forward_init_rejects_bias_tuple_of_wrong_length(bias: tuple[bool, ...]) -> None:
-    """Test that a tuple bias must have exactly two elements."""
-    with pytest.raises(ValueError, match="unpack"):
-        GroupedFeedForward(3, 8, 16, 4, bias=cast(tuple[bool, bool], bias))
+def test_grouped_feed_forward_init_rejects_mismatched_num_groups() -> None:
+    """Test that both projections must use the same number of groups."""
+    config = GroupedFeedForward.Config(
+        up_proj=GroupedLinear.Config(num_groups=3, in_features=8, out_features=16),
+        down_proj=GroupedLinear.Config(num_groups=2, in_features=16, out_features=4),
+    )
+
+    with pytest.raises(ValueError, match="num_groups"):
+        config.build()
+
+
+def test_grouped_feed_forward_init_rejects_mismatched_projection_widths() -> None:
+    """Test that the projections must agree on the hidden width."""
+    config = GroupedFeedForward.Config(
+        up_proj=GroupedLinear.Config(num_groups=3, in_features=8, out_features=16),
+        down_proj=GroupedLinear.Config(num_groups=3, in_features=15, out_features=4),
+    )
+
+    with pytest.raises(ValueError, match="must equal"):
+        config.build()
 
 
 def test_grouped_feed_forward_init_respects_dtype() -> None:
     """Test that __init__ uses the requested parameter dtype."""
-    module = GroupedFeedForward(3, 8, 16, 4, dtype=torch.float64)
+    module = _build_grouped_feed_forward(3, 8, 16, 4, dtype=torch.float64)
 
     assert module.up_proj.weight.dtype is torch.float64
     assert module.down_proj.weight.dtype is torch.float64
@@ -660,7 +695,7 @@ def test_grouped_feed_forward_init_respects_dtype() -> None:
 
 def test_grouped_feed_forward_init_uses_linear_initialization_bounds() -> None:
     """Test that each projection uses its own initialization bound."""
-    module = GroupedFeedForward(3, 8, 16, 4)
+    module = _build_grouped_feed_forward(3, 8, 16, 4)
 
     assert module.up_proj.weight.abs().max().item() <= 1 / math.sqrt(8)
     assert module.down_proj.weight.abs().max().item() <= 1 / math.sqrt(16)
@@ -678,13 +713,14 @@ def _reference_grouped_feed_forward(
     activation: Callable[[torch.Tensor], torch.Tensor],
 ) -> torch.Tensor:
     """Compute the expected result with independent per-group F.linear calls."""
-    num_groups = module.num_groups
-    up_weight = module.up_proj.weight.reshape(num_groups, module.hidden_features, module.in_features)
-    up_bias = None if module.up_proj.bias is None else module.up_proj.bias.reshape(num_groups, module.hidden_features)
-    down_weight = module.down_proj.weight.reshape(num_groups, module.out_features, module.hidden_features)
-    down_bias = (
-        None if module.down_proj.bias is None else module.down_proj.bias.reshape(num_groups, module.out_features)
-    )
+    num_groups = module.up_proj.num_groups
+    in_features = module.up_proj.in_features
+    hidden_features = module.down_proj.in_features
+    out_features = module.down_proj.out_features
+    up_weight = module.up_proj.weight.reshape(num_groups, hidden_features, in_features)
+    up_bias = None if module.up_proj.bias is None else module.up_proj.bias.reshape(num_groups, hidden_features)
+    down_weight = module.down_proj.weight.reshape(num_groups, out_features, hidden_features)
+    down_bias = None if module.down_proj.bias is None else module.down_proj.bias.reshape(num_groups, out_features)
 
     def run(x_group: torch.Tensor, group: int) -> torch.Tensor:
         hidden = activation(F.linear(x_group, up_weight[group], None if up_bias is None else up_bias[group]))
@@ -704,7 +740,7 @@ def _reference_grouped_feed_forward(
 def test_grouped_feed_forward_forward_2d_matches_reference(bias: bool) -> None:
     """Test that 2D forward matches independent per-group feed-forward blocks."""
     torch.manual_seed(0)
-    module = GroupedFeedForward(3, 8, 16, 4, bias=bias)
+    module = _build_grouped_feed_forward(3, 8, 16, 4, up_bias=bias, down_bias=bias)
     input = torch.randn(10, 8)
     offs = torch.tensor([2, 5, 10], dtype=torch.int32)
 
@@ -719,7 +755,7 @@ def test_grouped_feed_forward_forward_2d_matches_reference(bias: bool) -> None:
 def test_grouped_feed_forward_forward_3d_matches_reference(bias: bool) -> None:
     """Test that 3D forward matches independent per-group feed-forward blocks."""
     torch.manual_seed(0)
-    module = GroupedFeedForward(3, 8, 16, 4, bias=bias)
+    module = _build_grouped_feed_forward(3, 8, 16, 4, up_bias=bias, down_bias=bias)
     input = torch.randn(3, 4, 8)
 
     output = module(input)
@@ -737,7 +773,8 @@ def test_grouped_feed_forward_forward_3d_matches_reference(bias: bool) -> None:
 def test_grouped_feed_forward_forward_matches_reference_for_bias_configuration(bias: tuple[bool, bool]) -> None:
     """Test that forward matches the reference for mixed bias configurations."""
     torch.manual_seed(0)
-    module = GroupedFeedForward(3, 8, 16, 4, bias=bias)
+    up_bias, down_bias = bias
+    module = _build_grouped_feed_forward(3, 8, 16, 4, up_bias=up_bias, down_bias=down_bias)
     input = torch.randn(10, 8)
     offs = torch.tensor([2, 5, 10], dtype=torch.int32)
 
@@ -747,26 +784,17 @@ def test_grouped_feed_forward_forward_matches_reference_for_bias_configuration(b
     )
 
 
-@pytest.mark.parametrize(
-    ("factory", "activation"),
-    [
-        pytest.param(torch.nn.GELU, F.gelu, id="gelu"),
-        pytest.param(partial(torch.nn.SiLU, inplace=True), F.silu, id="inplace_silu"),
-    ],
-)
-def test_grouped_feed_forward_forward_uses_configured_activation(
-    factory: Callable[..., torch.nn.Module],
-    activation: Callable[[torch.Tensor], torch.Tensor],
-) -> None:
+@pytest.mark.parametrize("inplace", [False, True], ids=["silu", "inplace_silu"])
+def test_grouped_feed_forward_forward_uses_configured_activation(inplace: bool) -> None:
     """Test that forward applies the configured activation."""
     torch.manual_seed(0)
-    module = GroupedFeedForward(3, 8, 16, 4, activation=factory)
+    module = _build_grouped_feed_forward(3, 8, 16, 4, activation=SiLU.Config(inplace=inplace))
     input = torch.randn(10, 8)
     offs = torch.tensor([2, 5, 10], dtype=torch.int32)
 
     torch.testing.assert_close(
         module(input, offs=offs),
-        _reference_grouped_feed_forward(module, input, offs, activation),
+        _reference_grouped_feed_forward(module, input, offs, F.silu),
     )
 
 
@@ -778,7 +806,7 @@ def test_grouped_feed_forward_forward_uses_configured_activation(
 def test_grouped_feed_forward_forward_supports_empty_groups(offs_values: list[int]) -> None:
     """Test that groups with no rows are handled correctly."""
     torch.manual_seed(0)
-    module = GroupedFeedForward(3, 8, 16, 4)
+    module = _build_grouped_feed_forward(3, 8, 16, 4)
     input = torch.randn(10, 8)
     offs = torch.tensor(offs_values, dtype=torch.int32)
 
@@ -790,7 +818,7 @@ def test_grouped_feed_forward_forward_supports_empty_groups(offs_values: list[in
 
 def test_grouped_feed_forward_forward_handles_zero_rows_per_group() -> None:
     """Test that 3D input with zero rows per group produces an empty output."""
-    module = GroupedFeedForward(3, 8, 16, 4)
+    module = _build_grouped_feed_forward(3, 8, 16, 4)
 
     output = module(torch.empty(3, 0, 8))
 
@@ -799,7 +827,7 @@ def test_grouped_feed_forward_forward_handles_zero_rows_per_group() -> None:
 
 def test_grouped_feed_forward_forward_handles_empty_input() -> None:
     """Test that an empty 2D input produces an empty output."""
-    module = GroupedFeedForward(3, 8, 16, 4)
+    module = _build_grouped_feed_forward(3, 8, 16, 4)
     offs = torch.tensor([0, 0, 0], dtype=torch.int32)
 
     output = module(torch.empty(0, 8), offs=offs)
@@ -815,7 +843,7 @@ def test_grouped_feed_forward_forward_handles_empty_input() -> None:
 def test_grouped_feed_forward_forward_matches_reference_before_tail(offs_values: list[int]) -> None:
     """Test that rows before offs[-1] match the per-group reference."""
     torch.manual_seed(0)
-    module = GroupedFeedForward(3, 8, 16, 4)
+    module = _build_grouped_feed_forward(3, 8, 16, 4)
     input = torch.randn(10, 8)
     offs = torch.tensor(offs_values, dtype=torch.int32)
 
@@ -828,7 +856,7 @@ def test_grouped_feed_forward_forward_matches_reference_before_tail(offs_values:
 
 def test_grouped_feed_forward_forward_handles_all_rows_as_tail() -> None:
     """Test that offsets ending at zero leave every output row unspecified."""
-    module = GroupedFeedForward(3, 8, 16, 4)
+    module = _build_grouped_feed_forward(3, 8, 16, 4)
     input = torch.randn(10, 8)
     offs = torch.tensor([0, 0, 0], dtype=torch.int32)
 
@@ -850,7 +878,7 @@ def test_grouped_feed_forward_forward_preserves_dtype(
     hidden_features: int,
 ) -> None:
     """Test that forward preserves the parameter dtype."""
-    module = GroupedFeedForward(3, in_features, hidden_features, 4, dtype=dtype)
+    module = _build_grouped_feed_forward(3, in_features, hidden_features, 4, dtype=dtype)
     input = torch.randn(10, in_features, dtype=dtype)
     offs = torch.tensor([2, 5, 10], dtype=torch.int32)
 
@@ -868,7 +896,7 @@ def test_grouped_feed_forward_forward_preserves_dtype(
 )
 def test_grouped_feed_forward_forward_accepts_valid_out_dtype(out_dtype: DType | tuple[DType, DType]) -> None:
     """Test that a valid out_dtype preserves the output dtype and values."""
-    module = GroupedFeedForward(3, 8, 16, 4, dtype=torch.bfloat16)
+    module = _build_grouped_feed_forward(3, 8, 16, 4, dtype=torch.bfloat16)
     input = torch.randn(10, 8, dtype=torch.bfloat16)
     offs = torch.tensor([2, 5, 10], dtype=torch.int32)
 
@@ -896,7 +924,7 @@ def test_grouped_feed_forward_forward_rejects_mismatched_out_dtype(
     is relaxed in the future, this test will fail and the parameter should be
     moved to ``test_grouped_feed_forward_forward_accepts_valid_out_dtype``.
     """
-    module = GroupedFeedForward(3, 8, 16, 4, dtype=torch.bfloat16)
+    module = _build_grouped_feed_forward(3, 8, 16, 4, dtype=torch.bfloat16)
     input = torch.randn(10, 8, dtype=torch.bfloat16)
     offs = torch.tensor([2, 5, 10], dtype=torch.int32)
 
@@ -906,7 +934,7 @@ def test_grouped_feed_forward_forward_rejects_mismatched_out_dtype(
 
 def test_grouped_feed_forward_forward_rejects_wrong_input_width() -> None:
     """Test that the up projection rejects an input whose last dimension is not in_features."""
-    module = GroupedFeedForward(3, 8, 16, 4)
+    module = _build_grouped_feed_forward(3, 8, 16, 4)
     offs = torch.tensor([2, 5, 10], dtype=torch.int32)
 
     with pytest.raises(RuntimeError, match="contraction dimension"):
@@ -915,7 +943,7 @@ def test_grouped_feed_forward_forward_rejects_wrong_input_width() -> None:
 
 def test_grouped_feed_forward_forward_rejects_2d_input_without_offs() -> None:
     """Test that 2D input requires offsets."""
-    module = GroupedFeedForward(3, 8, 16, 4)
+    module = _build_grouped_feed_forward(3, 8, 16, 4)
 
     with pytest.raises(RuntimeError, match="provide offsets"):
         module(torch.randn(10, 8))
@@ -923,7 +951,7 @@ def test_grouped_feed_forward_forward_rejects_2d_input_without_offs() -> None:
 
 def test_grouped_feed_forward_forward_rejects_3d_input_with_offs() -> None:
     """Test that 3D input forbids offsets."""
-    module = GroupedFeedForward(3, 8, 16, 4)
+    module = _build_grouped_feed_forward(3, 8, 16, 4)
 
     with pytest.raises(RuntimeError, match="no offset"):
         module(torch.randn(3, 4, 8), offs=torch.tensor([4, 8, 12], dtype=torch.int32))
@@ -931,7 +959,7 @@ def test_grouped_feed_forward_forward_rejects_3d_input_with_offs() -> None:
 
 def test_grouped_feed_forward_forward_rejects_int64_offsets() -> None:
     """Test that int64 offsets are rejected."""
-    module = GroupedFeedForward(3, 8, 16, 4)
+    module = _build_grouped_feed_forward(3, 8, 16, 4)
 
     with pytest.raises(RuntimeError, match="int32"):
         module(torch.randn(10, 8), offs=torch.tensor([2, 5, 10], dtype=torch.int64))
@@ -941,7 +969,7 @@ def test_grouped_feed_forward_forward_rejects_int64_offsets() -> None:
 def test_grouped_feed_forward_forward_backward_computes_gradients_2d(bias: bool) -> None:
     """Test that 2D forward supports autograd for all parameters."""
     torch.manual_seed(0)
-    module = GroupedFeedForward(3, 8, 16, 4, bias=bias)
+    module = _build_grouped_feed_forward(3, 8, 16, 4, up_bias=bias, down_bias=bias)
     input = torch.randn(10, 8, requires_grad=True)
     offs = torch.tensor([2, 5, 10], dtype=torch.int32)
 
@@ -967,7 +995,7 @@ def test_grouped_feed_forward_forward_backward_computes_gradients_2d(bias: bool)
 def test_grouped_feed_forward_forward_backward_computes_gradients_3d() -> None:
     """Test that 3D forward supports autograd for all parameters."""
     torch.manual_seed(0)
-    module = GroupedFeedForward(3, 8, 16, 4)
+    module = _build_grouped_feed_forward(3, 8, 16, 4)
     input = torch.randn(3, 4, 8, requires_grad=True)
 
     output = module(input)
@@ -986,27 +1014,16 @@ def test_grouped_feed_forward_forward_backward_computes_gradients_3d() -> None:
 def test_grouped_feed_forward_forward_backward_reaches_activation_parameters() -> None:
     """Test that autograd reaches parameters of a parameterized activation."""
     torch.manual_seed(0)
-    module = GroupedFeedForward(3, 8, 16, 4, activation=partial(torch.nn.PReLU, num_parameters=16))
+    module = _build_grouped_feed_forward(3, 8, 16, 4, activation=PReLU.Config(num_parameters=16))
     activation = module.activation
-    assert isinstance(activation, torch.nn.PReLU)
+    assert isinstance(activation, PReLU)
     offs = torch.tensor([2, 5, 10], dtype=torch.int32)
 
     output = module(torch.randn(10, 8), offs=offs)
     output.backward(torch.ones_like(output))
 
     assert activation.weight.grad is not None
-
-
-# ------------------------------------------------------------------------------
-# extra_repr
-# ------------------------------------------------------------------------------
-
-
-def test_grouped_feed_forward_extra_repr_reports_configuration() -> None:
-    """Test that extra_repr reports the module configuration."""
-    module = GroupedFeedForward(3, 8, 16, 4)
-
-    assert module.extra_repr() == "num_groups=3, in_features=8, hidden_features=16, out_features=4"
+    assert activation.weight.grad.shape == activation.weight.shape
 
 
 # ==============================================================================

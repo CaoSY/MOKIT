@@ -4,7 +4,7 @@
 """Configurable neural network module classes."""
 
 from mokit.nn.modules.activation import PReLU, SiLU
-from mokit.nn.modules.feed_forward import FeedForward, GatedFeedForward
+from mokit.nn.modules.feed_forward import FeedForward, GatedFeedForward, GroupedFeedForward
 from mokit.nn.modules.linear import BatchedLinear, GroupedLinear, Linear
 from mokit.nn.modules.module import Module
 
@@ -12,6 +12,7 @@ __all__ = [
     "BatchedLinear",
     "FeedForward",
     "GatedFeedForward",
+    "GroupedFeedForward",
     "GroupedLinear",
     "Linear",
     "Module",

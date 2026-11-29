@@ -221,7 +221,7 @@ class GatedFeedForward(Module):
         return self.down_proj(self.activation(gate) * up)
 
 
-class GroupedFeedForward(torch.nn.Module):
+class GroupedFeedForward(Module):
     r"""
     A feed-forward network with a separate weight per group.
 
@@ -230,21 +230,7 @@ class GroupedFeedForward(torch.nn.Module):
     for each group :math:`g`, where :math:`\phi` is the activation.
 
     Args:
-        num_groups: Number of groups (independent expert weights).
-        in_features: Size of each input sample.
-        hidden_features: Size of each group's hidden dimension.
-        out_features: Size of each output sample.
-        activation: The activation module type or factory. It is called with
-            no arguments, and the resulting module is applied to the hidden
-            projection. It does not receive ``offs``, so it cannot skip rows
-            past ``offs[-1]``. To configure the activation, pass a factory
-            such as ``functools.partial(torch.nn.SiLU, inplace=True)``.
-            Default: ``torch.nn.SiLU``
-        bias: A boolean sets the bias of both projections; a two-element tuple
-            sets the bias of ``up_proj`` and ``down_proj`` separately.
-            Default: ``True``
-        device: The device of the parameters. Default: ``None``
-        dtype: The dtype of the parameters. Default: ``None``
+        config: The config of ``GroupedFeedForward``.
 
     Shape:
         - Input, 2D: :math:`(M, H_\text{in})` together with ``offs`` of shape
@@ -256,20 +242,16 @@ class GroupedFeedForward(torch.nn.Module):
           same number of rows and ``offs`` must be ``None``.
         - Output: :math:`(M, H_\text{out})` for 2D input, or
           :math:`(G, M_g, H_\text{out})` for 3D input, where
-          :math:`H_\text{in} = \text{in\_features}` and
-          :math:`H_\text{out} = \text{out\_features}`.
+          :math:`H_\text{in} = \text{up\_proj.in\_features}` and
+          :math:`H_\text{out} = \text{down\_proj.out\_features}`.
 
     Attributes:
-        num_groups: Number of groups.
-        in_features: Size of each input sample.
-        hidden_features: Size of each group's hidden dimension.
-        out_features: Size of each output sample.
-        up_proj: The ``GroupedLinear`` projection from ``in_features`` to
-            ``hidden_features``.
+        up_proj: The ``GroupedLinear`` projection from the input width to the
+            hidden width.
         activation: The activation module applied to the hidden projection.
             It does not receive ``offs``.
-        down_proj: The ``GroupedLinear`` projection from ``hidden_features``
-            to ``out_features``.
+        down_proj: The ``GroupedLinear`` projection from the hidden width to
+            the output width.
 
     Note:
         For 2D input, rows past ``offs[-1]`` are left uninitialized. The
@@ -286,7 +268,10 @@ class GroupedFeedForward(torch.nn.Module):
 
     Examples::
 
-        >>> m = GroupedFeedForward(3, 20, 64, 30)
+        >>> m = GroupedFeedForward.Config(
+        ...     up_proj=GroupedLinear.Config(num_groups=3, in_features=20, out_features=64),
+        ...     down_proj=GroupedLinear.Config(num_groups=3, in_features=64, out_features=30),
+        ... ).build()
         >>> input = torch.randn(10, 20)
         >>> offs = torch.tensor([2, 5, 10], dtype=torch.int32)
         >>> output = m(input, offs=offs)
@@ -295,60 +280,52 @@ class GroupedFeedForward(torch.nn.Module):
 
     """
 
-    __constants__: ClassVar[list[str]] = ["num_groups", "in_features", "hidden_features", "out_features"]
-
-    def __init__(
-        self: Self,
-        num_groups: int,
-        in_features: int,
-        hidden_features: int,
-        out_features: int,
-        activation: Callable[..., torch.nn.Module] = torch.nn.SiLU,
-        bias: bool | tuple[bool, bool] = True,
-        device: Device = None,
-        dtype: torch.dtype | None = None,
-    ) -> None:
+    @dataclass(frozen=True, slots=True, kw_only=True)
+    class Config(Configurable.Config["GroupedFeedForward"]):
         """
-        Initialize the grouped feed-forward network.
+        The config of ``GroupedFeedForward``.
+
+        Attributes:
+            up_proj: The projection from the input width to the hidden width.
+            activation: The activation module applied to the hidden projection.
+            down_proj: The projection from the hidden width to the output width.
+
+        """
+
+        up_proj: GroupedLinear.Config
+        activation: Module.Config = field(default_factory=SiLU.Config)
+        down_proj: GroupedLinear.Config
+
+    def __init__(self: Self, config: GroupedFeedForward.Config) -> None:
+        """
+        Initialize the grouped feed-forward network from its config.
 
         Args:
-            num_groups: Number of groups (independent expert weights).
-            in_features: Size of each input sample.
-            hidden_features: Size of each group's hidden dimension.
-            out_features: Size of each output sample.
-            activation: The activation module type or factory.
-            bias: A boolean sets the bias of both projections; a two-element
-                tuple sets the bias of ``up_proj`` and ``down_proj``
-                separately. Default: ``True``
-            device: The device of the parameters.
-            dtype: The dtype of the parameters.
+            config: The config of this network.
 
         Raises:
-            ValueError: If ``bias`` is a tuple whose length is not 2.
+            ValueError: If ``config.up_proj.num_groups`` does not equal
+                ``config.down_proj.num_groups``.
+            ValueError: If ``config.up_proj.out_features`` does not equal
+                ``config.down_proj.in_features``.
 
         """
+        if config.up_proj.num_groups != config.down_proj.num_groups:
+            raise ValueError(
+                f"up_proj.num_groups ({config.up_proj.num_groups}) must equal "
+                f"down_proj.num_groups ({config.down_proj.num_groups})."
+            )
+
+        if config.up_proj.out_features != config.down_proj.in_features:
+            raise ValueError(
+                f"up_proj.out_features ({config.up_proj.out_features}) must equal "
+                f"down_proj.in_features ({config.down_proj.in_features})."
+            )
+
         super().__init__()
-        factory_kwargs = {"device": device, "dtype": dtype}
-        up_bias, down_bias = (bias, bias) if isinstance(bias, bool) else bias
-        self.num_groups = num_groups
-        self.in_features = in_features
-        self.hidden_features = hidden_features
-        self.out_features = out_features
-        self.up_proj = GroupedLinear.Config(
-            num_groups=num_groups,
-            in_features=in_features,
-            out_features=hidden_features,
-            bias=up_bias,
-            **factory_kwargs,
-        ).build()
-        self.activation = activation()
-        self.down_proj = GroupedLinear.Config(
-            num_groups=num_groups,
-            in_features=hidden_features,
-            out_features=out_features,
-            bias=down_bias,
-            **factory_kwargs,
-        ).build()
+        self.up_proj = config.up_proj.build()
+        self.activation = config.activation.build()
+        self.down_proj = config.down_proj.build()
 
     def forward(
         self: Self,
@@ -384,19 +361,6 @@ class GroupedFeedForward(torch.nn.Module):
         up_out_dtype, down_out_dtype = out_dtype if isinstance(out_dtype, tuple) else (out_dtype, out_dtype)
         hidden = self.activation(self.up_proj(input, offs=offs, out_dtype=up_out_dtype))
         return self.down_proj(hidden, offs=offs, out_dtype=down_out_dtype)
-
-    def extra_repr(self: Self) -> str:
-        """
-        Return the extra representation of the module.
-
-        Returns:
-            A string describing the module configuration.
-
-        """
-        return (
-            f"num_groups={self.num_groups}, in_features={self.in_features}, "
-            f"hidden_features={self.hidden_features}, out_features={self.out_features}"
-        )
 
 
 class GatedGroupedFeedForward(torch.nn.Module):
