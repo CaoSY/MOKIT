@@ -5,7 +5,7 @@
 
 import math
 from dataclasses import dataclass
-from typing import ClassVar, Self, cast
+from typing import Self, cast
 
 import torch
 import torch.nn.functional as F
@@ -213,7 +213,7 @@ class BatchedLinear(Module):
         )
 
 
-class GroupedLinear(torch.nn.Module):
+class GroupedLinear(Module):
     r"""
     An affine linear layer with a separate weight per group.
 
@@ -225,13 +225,7 @@ class GroupedLinear(torch.nn.Module):
     :func:`torch.nn.functional.grouped_mm` and must satisfy its requirements.
 
     Args:
-        num_groups: Number of groups (independent weight matrices).
-        in_features: Size of each input sample.
-        out_features: Size of each output sample.
-        bias: If set to ``False``, the layer will not learn an additive bias.
-            Default: ``True``
-        device: The device of the parameters. Default: ``None``
-        dtype: The dtype of the parameters. Default: ``None``
+        config: The config of ``GroupedLinear``.
 
     Shape:
         - Input, 2D: :math:`(M, H_\text{in})` together with ``offs`` of shape
@@ -259,7 +253,7 @@ class GroupedLinear(torch.nn.Module):
 
     Examples::
 
-        >>> m = GroupedLinear(3, 20, 30)
+        >>> m = GroupedLinear.Config(num_groups=3, in_features=20, out_features=30).build()
         >>> input = torch.randn(10, 20)
         >>> offs = torch.tensor([2, 5, 10], dtype=torch.int32)
         >>> output = m(input, offs=offs)
@@ -268,43 +262,46 @@ class GroupedLinear(torch.nn.Module):
 
     """
 
-    __constants__: ClassVar[list[str]] = ["num_groups", "in_features", "out_features"]
-
-    num_groups: int
-    in_features: int
-    out_features: int
-    weight: torch.Tensor
-    bias: torch.Tensor | None
-
-    def __init__(
-        self: Self,
-        num_groups: int,
-        in_features: int,
-        out_features: int,
-        bias: bool = True,
-        device: Device = None,
-        dtype: torch.dtype | None = None,
-    ) -> None:
+    @dataclass(frozen=True, slots=True, kw_only=True)
+    class Config(Configurable.Config["GroupedLinear"]):
         """
-        Initialize the grouped linear layer.
+        The config of ``GroupedLinear``.
 
-        Args:
+        Attributes:
             num_groups: Number of groups (independent weight matrices).
             in_features: Size of each input sample.
             out_features: Size of each output sample.
-            bias: If ``False``, the layer will not learn an additive bias.
-            device: The device of the parameters.
-            dtype: The dtype of the parameters.
+            bias: If ``False``, the layer will not learn an additive bias. Defaults to ``True``.
+            device: The device of the parameters. Defaults to ``None``.
+            dtype: The dtype of the parameters. Defaults to ``None``.
+
+        """
+
+        num_groups: int
+        in_features: int
+        out_features: int
+        bias: bool = True
+        device: Device = None
+        dtype: DType = None
+
+    def __init__(self: Self, config: GroupedLinear.Config) -> None:
+        """
+        Initialize the grouped linear layer from its config.
+
+        Args:
+            config: The config of ``GroupedLinear``.
 
         """
         super().__init__()
-        factory_kwargs = {"device": device, "dtype": dtype}
-        self.num_groups = num_groups
-        self.in_features = in_features
-        self.out_features = out_features
-        self.weight = torch.nn.Parameter(torch.empty((num_groups * out_features, in_features), **factory_kwargs))
-        if bias:
-            self.bias = torch.nn.Parameter(torch.empty(num_groups * out_features, **factory_kwargs))
+        factory_kwargs = {"device": config.device, "dtype": config.dtype}
+        self.num_groups = config.num_groups
+        self.in_features = config.in_features
+        self.out_features = config.out_features
+
+        total_out_features = config.num_groups * config.out_features
+        self.weight = torch.nn.Parameter(torch.empty((total_out_features, config.in_features), **factory_kwargs))
+        if config.bias:
+            self.bias = torch.nn.Parameter(torch.empty(total_out_features, **factory_kwargs))
         else:
             self.register_parameter("bias", None)
         self.reset_parameters()
