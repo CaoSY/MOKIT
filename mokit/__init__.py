@@ -13,6 +13,6 @@ except PackageNotFoundError:
     # path. Simply say the version is not known.
     __version__ = "unknown"
 
-from mokit import quantization
+from mokit import nn, quantization
 
-__all__ = ["quantization"]
+__all__ = ["nn", "quantization"]
