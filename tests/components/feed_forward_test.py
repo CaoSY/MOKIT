@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 CaoSY
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Tests for :mod:`mokit.components.feed_forward`."""
+"""Tests for :mod:`mokit.nn.modules.feed_forward`."""
 
 import math
 from collections.abc import Callable
@@ -12,7 +12,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from mokit.components.feed_forward import (
+from mokit.nn.modules.feed_forward import (
     FeedForward,
     GatedFeedForward,
     GatedGroupedFeedForward,
