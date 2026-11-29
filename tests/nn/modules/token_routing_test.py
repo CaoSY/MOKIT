@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 CaoSY
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Tests for :mod:`mokit.components.token_routing`."""
+"""Tests for :mod:`mokit.nn.modules.token_routing`."""
 
 import dataclasses
 from functools import partial
@@ -10,7 +10,7 @@ from typing import cast
 import pytest
 import torch
 
-from mokit.components.token_routing import (
+from mokit.nn.modules.token_routing import (
     FP32SoftmaxScore,
     LocalTokenDispatcher,
     TokenDispatchState,
