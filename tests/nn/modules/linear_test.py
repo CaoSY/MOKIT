@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 CaoSY
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Tests for :mod:`mokit.components.linear`."""
+"""Tests for :mod:`mokit.nn.modules.linear`."""
 
 import math
 
@@ -9,7 +9,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from mokit.components.linear import BatchedLinear, GroupedLinear
+from mokit.nn.modules.linear import BatchedLinear, GroupedLinear
 
 # ==============================================================================
 # BatchedLinear

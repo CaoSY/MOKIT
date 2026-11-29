@@ -9,7 +9,7 @@ from typing import ClassVar, Self
 import torch
 from torch.types import Device
 
-from mokit.components.linear import GroupedLinear
+from mokit.nn.modules.linear import GroupedLinear
 from mokit.types import DType
 
 
