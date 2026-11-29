@@ -12,13 +12,15 @@ import pytest
 import torch
 import torch.nn.functional as F
 
+from mokit.core.configurable import Configurable
+from mokit.nn.modules.activation import PReLU, SiLU
 from mokit.nn.modules.feed_forward import (
     FeedForward,
     GatedFeedForward,
     GatedGroupedFeedForward,
     GroupedFeedForward,
 )
-from mokit.nn.modules.linear import GroupedLinear
+from mokit.nn.modules.linear import GroupedLinear, Linear
 from mokit.types import DType
 
 # ==============================================================================
@@ -31,55 +33,63 @@ from mokit.types import DType
 # ------------------------------------------------------------------------------
 
 
-def test_feed_forward_init_stores_dimensions_and_projections() -> None:
-    """Test that __init__ stores the dimensions and creates both projections."""
-    module = FeedForward(3, 5, 4)
+def _build_feed_forward(
+    in_features: int = 3,
+    hidden_features: int = 5,
+    out_features: int = 4,
+    *,
+    activation: Configurable.Config | None = None,
+    up_bias: bool = True,
+    down_bias: bool = True,
+    dtype: DType = None,
+) -> FeedForward:
+    """Build a feed-forward network from per-projection configs."""
+    up_proj = Linear.Config(in_features=in_features, out_features=hidden_features, bias=up_bias, dtype=dtype)
+    down_proj = Linear.Config(in_features=hidden_features, out_features=out_features, bias=down_bias, dtype=dtype)
+    if activation is None:
+        return FeedForward.Config(up_proj=up_proj, down_proj=down_proj).build()
+    return FeedForward.Config(up_proj=up_proj, activation=activation, down_proj=down_proj).build()
 
-    assert module.in_features == 3
-    assert module.hidden_features == 5
-    assert module.out_features == 4
-    assert isinstance(module.up_proj, torch.nn.Linear)
+
+def test_feed_forward_init_builds_projections() -> None:
+    """Test that __init__ builds both projections from their configs."""
+    module = _build_feed_forward()
+
+    assert isinstance(module.up_proj, Linear)
     assert module.up_proj.in_features == 3
     assert module.up_proj.out_features == 5
-    assert isinstance(module.down_proj, torch.nn.Linear)
+    assert isinstance(module.down_proj, Linear)
     assert module.down_proj.in_features == 5
     assert module.down_proj.out_features == 4
 
 
 def test_feed_forward_init_registers_default_activation() -> None:
     """Test that the default activation is a registered SiLU module."""
-    module = FeedForward(3, 5, 4)
+    module = _build_feed_forward()
 
-    assert isinstance(module.activation, torch.nn.SiLU)
+    assert isinstance(module.activation, SiLU)
     assert dict(module.named_modules())["activation"] is module.activation
 
 
 def test_feed_forward_init_creates_distinct_default_activations() -> None:
     """Test that each module owns its activation instance."""
-    first = FeedForward(3, 5, 4)
-    second = FeedForward(3, 5, 4)
+    first = _build_feed_forward()
+    second = _build_feed_forward()
 
     assert first.activation is not second.activation
 
 
-def test_feed_forward_init_builds_activation_from_factory() -> None:
-    """Test that activation accepts a module type."""
-    module = FeedForward(3, 5, 4, activation=torch.nn.GELU)
+def test_feed_forward_init_builds_activation_from_config() -> None:
+    """Test that a configured activation is built and registered."""
+    module = _build_feed_forward(activation=SiLU.Config(inplace=True))
 
-    assert isinstance(module.activation, torch.nn.GELU)
-
-
-def test_feed_forward_init_configures_activation_from_partial() -> None:
-    """Test that a partial factory can configure the activation."""
-    module = FeedForward(3, 5, 4, activation=partial(torch.nn.SiLU, inplace=True))
-
-    assert isinstance(module.activation, torch.nn.SiLU)
+    assert isinstance(module.activation, SiLU)
     assert module.activation.inplace
 
 
 def test_feed_forward_init_default_bias_applies_to_both_projections() -> None:
     """Test that the default bias appears on both projections."""
-    module = FeedForward(3, 5, 4)
+    module = _build_feed_forward()
 
     assert module.up_proj.bias is not None
     assert module.down_proj.bias is not None
@@ -87,7 +97,7 @@ def test_feed_forward_init_default_bias_applies_to_both_projections() -> None:
 
 def test_feed_forward_init_no_bias_removes_both_projection_biases() -> None:
     """Test that bias=False removes the bias from both projections."""
-    module = FeedForward(3, 5, 4, bias=False)
+    module = _build_feed_forward(up_bias=False, down_bias=False)
 
     assert module.up_proj.bias is None
     assert module.down_proj.bias is None
@@ -95,29 +105,33 @@ def test_feed_forward_init_no_bias_removes_both_projection_biases() -> None:
 
 
 @pytest.mark.parametrize(
-    "bias",
+    ("up_bias", "down_bias"),
     [(True, False), (False, True), (False, False)],
     ids=["up_only", "down_only", "neither"],
 )
-def test_feed_forward_init_applies_tuple_bias_per_projection(bias: tuple[bool, bool]) -> None:
-    """Test that a two-element tuple sets each projection's bias separately."""
-    module = FeedForward(3, 5, 4, bias=bias)
+def test_feed_forward_init_applies_bias_per_projection(up_bias: bool, down_bias: bool) -> None:
+    """Test that each projection's bias follows its own config."""
+    module = _build_feed_forward(up_bias=up_bias, down_bias=down_bias)
 
-    assert (module.up_proj.bias is not None) is bias[0]
-    assert (module.down_proj.bias is not None) is bias[1]
-    assert ("down_proj.bias" in module.state_dict()) is bias[1]
+    assert (module.up_proj.bias is not None) is up_bias
+    assert (module.down_proj.bias is not None) is down_bias
+    assert ("down_proj.bias" in module.state_dict()) is down_bias
 
 
-@pytest.mark.parametrize("bias", [(), (True,), (True, False, True)], ids=["empty", "one", "three"])
-def test_feed_forward_init_rejects_bias_tuple_of_wrong_length(bias: tuple[bool, ...]) -> None:
-    """Test that a tuple bias must have exactly two elements."""
-    with pytest.raises(ValueError, match="unpack"):
-        FeedForward(3, 5, 4, bias=cast(tuple[bool, bool], bias))
+def test_feed_forward_init_rejects_mismatched_projection_widths() -> None:
+    """Test that the projections must agree on the hidden width."""
+    config = FeedForward.Config(
+        up_proj=Linear.Config(in_features=3, out_features=5),
+        down_proj=Linear.Config(in_features=4, out_features=4),
+    )
+
+    with pytest.raises(ValueError, match="must equal"):
+        config.build()
 
 
 def test_feed_forward_init_respects_dtype() -> None:
     """Test that __init__ uses the requested parameter dtype."""
-    module = FeedForward(3, 5, 4, dtype=torch.float64)
+    module = _build_feed_forward(dtype=torch.float64)
 
     assert module.up_proj.weight.dtype is torch.float64
     assert module.down_proj.weight.dtype is torch.float64
@@ -125,7 +139,7 @@ def test_feed_forward_init_respects_dtype() -> None:
 
 def test_feed_forward_init_uses_linear_initialization_bounds() -> None:
     """Test that each projection uses its own nn.Linear initialization bound."""
-    module = FeedForward(8, 16, 4)
+    module = _build_feed_forward(8, 16, 4)
 
     assert module.up_proj.weight.abs().max().item() <= 1 / math.sqrt(8)
     assert module.down_proj.weight.abs().max().item() <= 1 / math.sqrt(16)
@@ -162,7 +176,7 @@ def _assert_projection_gradients(projection: torch.nn.Linear, learn_bias: bool) 
 def test_feed_forward_forward_matches_reference(input_shape: tuple[int, ...]) -> None:
     """Test that forward matches linear projections and SiLU."""
     torch.manual_seed(0)
-    module = FeedForward(3, 5, 4)
+    module = _build_feed_forward()
     input = torch.randn(input_shape)
 
     output = module(input)
@@ -180,29 +194,21 @@ def test_feed_forward_forward_matches_reference(input_shape: tuple[int, ...]) ->
 def test_feed_forward_forward_matches_reference_for_bias_configuration(bias: bool | tuple[bool, bool]) -> None:
     """Test that forward matches the reference for every bias configuration."""
     torch.manual_seed(0)
-    module = FeedForward(3, 5, 4, bias=bias)
+    up_bias, down_bias = (bias, bias) if isinstance(bias, bool) else bias
+    module = _build_feed_forward(up_bias=up_bias, down_bias=down_bias)
     input = torch.randn(2, 3)
 
     torch.testing.assert_close(module(input), _reference_forward(module, input, F.silu))
 
 
-@pytest.mark.parametrize(
-    ("factory", "activation"),
-    [
-        pytest.param(torch.nn.GELU, F.gelu, id="gelu"),
-        pytest.param(partial(torch.nn.SiLU, inplace=True), F.silu, id="inplace_silu"),
-    ],
-)
-def test_feed_forward_forward_uses_configured_activation(
-    factory: Callable[..., torch.nn.Module],
-    activation: Callable[[torch.Tensor], torch.Tensor],
-) -> None:
+@pytest.mark.parametrize("inplace", [False, True], ids=["silu", "inplace_silu"])
+def test_feed_forward_forward_uses_configured_activation(inplace: bool) -> None:
     """Test that forward applies the configured activation."""
     torch.manual_seed(0)
-    module = FeedForward(3, 5, 4, activation=factory)
+    module = _build_feed_forward(activation=SiLU.Config(inplace=inplace))
     input = torch.randn(2, 3)
 
-    torch.testing.assert_close(module(input), _reference_forward(module, input, activation))
+    torch.testing.assert_close(module(input), _reference_forward(module, input, F.silu))
 
 
 @pytest.mark.parametrize(
@@ -212,7 +218,7 @@ def test_feed_forward_forward_uses_configured_activation(
 )
 def test_feed_forward_forward_preserves_dtype(dtype: torch.dtype) -> None:
     """Test that forward preserves the parameter dtype."""
-    module = FeedForward(3, 5, 4, dtype=dtype)
+    module = _build_feed_forward(dtype=dtype)
     input = torch.randn(2, 3, dtype=dtype)
 
     assert module(input).dtype is dtype
@@ -220,14 +226,14 @@ def test_feed_forward_forward_preserves_dtype(dtype: torch.dtype) -> None:
 
 def test_feed_forward_forward_handles_empty_batch() -> None:
     """Test that an empty input produces an empty output."""
-    module = FeedForward(3, 5, 4)
+    module = _build_feed_forward()
 
     assert module(torch.empty(0, 3)).shape == (0, 4)
 
 
 def test_feed_forward_forward_rejects_wrong_input_width() -> None:
     """Test that up_proj rejects an input whose last dimension is not in_features."""
-    module = FeedForward(3, 5, 4)
+    module = _build_feed_forward()
 
     with pytest.raises(RuntimeError, match="shapes cannot be multiplied"):
         module(torch.randn(2, 7))
@@ -241,13 +247,13 @@ def test_feed_forward_forward_rejects_wrong_input_width() -> None:
 def test_feed_forward_forward_backward_computes_gradients(bias: bool | tuple[bool, bool]) -> None:
     """Test that forward supports autograd for the input and both projections."""
     torch.manual_seed(0)
-    module = FeedForward(3, 5, 4, bias=bias)
+    up_bias, down_bias = (bias, bias) if isinstance(bias, bool) else bias
+    module = _build_feed_forward(up_bias=up_bias, down_bias=down_bias)
     input = torch.randn(2, 3, requires_grad=True)
 
     output = module(input)
     output.backward(torch.ones_like(output))
 
-    up_bias, down_bias = (bias, bias) if isinstance(bias, bool) else bias
     assert input.grad is not None
     assert input.grad.shape == input.shape
     _assert_projection_gradients(module.up_proj, up_bias)
@@ -257,26 +263,15 @@ def test_feed_forward_forward_backward_computes_gradients(bias: bool | tuple[boo
 def test_feed_forward_forward_backward_reaches_activation_parameters() -> None:
     """Test that autograd reaches parameters of a parameterized activation."""
     torch.manual_seed(0)
-    module = FeedForward(3, 5, 4, activation=partial(torch.nn.PReLU, num_parameters=5))
+    module = _build_feed_forward(activation=PReLU.Config(num_parameters=5))
     activation = module.activation
-    assert isinstance(activation, torch.nn.PReLU)
+    assert isinstance(activation, PReLU)
 
     output = module(torch.randn(2, 3))
     output.backward(torch.ones_like(output))
 
     assert activation.weight.grad is not None
-
-
-# ------------------------------------------------------------------------------
-# extra_repr
-# ------------------------------------------------------------------------------
-
-
-def test_feed_forward_extra_repr_reports_configuration() -> None:
-    """Test that extra_repr reports the module configuration."""
-    module = FeedForward(3, 5, 4)
-
-    assert module.extra_repr() == "in_features=3, hidden_features=5, out_features=4"
+    assert activation.weight.grad.shape == activation.weight.shape
 
 
 # ==============================================================================
