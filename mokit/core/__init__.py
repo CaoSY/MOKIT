@@ -17,6 +17,7 @@ class MokitTensorBase(torch.Tensor):
     """The base class for all MOKIT tensor classes."""
 
 
+from mokit.core.configurable import Configurable  # noqa: E402
 from mokit.core.wrapper_tensor_base import MokitWrapperTensorBase  # noqa: E402
 
-__all__ = ["MokitConfigBase", "MokitTensorBase", "MokitWrapperTensorBase"]
+__all__ = ["Configurable", "MokitConfigBase", "MokitTensorBase", "MokitWrapperTensorBase"]
