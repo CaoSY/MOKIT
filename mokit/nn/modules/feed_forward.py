@@ -114,7 +114,7 @@ class FeedForward(Module):
         return self.down_proj(self.activation(self.up_proj(input)))
 
 
-class GatedFeedForward(torch.nn.Module):
+class GatedFeedForward(Module):
     r"""
     A gated feed-forward network with a fused gate and up projection.
 
@@ -126,40 +126,24 @@ class GatedFeedForward(torch.nn.Module):
     a single matrix multiplication produces both halves.
 
     Args:
-        in_features: Size of each input sample.
-        hidden_features: Size of each of the two parallel projections. The
-            fused projection has ``2 * hidden_features`` output features.
-        out_features: Size of each output sample.
-        activation: The activation module type or factory. It is called with
-            no arguments, and the resulting module is applied to the gate
-            half. To configure the activation, pass a factory such as
-            ``functools.partial(torch.nn.SiLU, inplace=True)``.
-            Default: ``torch.nn.SiLU``
-        bias: A boolean sets the bias of both ``gate_up_proj`` and
-            ``down_proj``; a two-element tuple sets them separately.
-            Default: ``True``
-        device: The device of the parameters. Default: ``None``
-        dtype: The dtype of the parameters. Default: ``None``
+        config: The config of ``GatedFeedForward``.
 
     Shape:
         - Input: :math:`(*, H_\text{in})`, where :math:`H_\text{in} =
-          \text{in\_features}`.
+          \text{gate\_up\_proj.in\_features}`.
         - Output: :math:`(*, H_\text{out})`, where all dimensions except the
-          last match the input and :math:`H_\text{out} = \text{out\_features}`.
+          last match the input and :math:`H_\text{out} =
+          \text{down\_proj.out\_features}`.
 
     Attributes:
-        in_features: Size of each input sample.
-        hidden_features: Size of each of the two parallel projections.
-        out_features: Size of each output sample.
-        gate_up_proj: The fused projection from ``in_features`` to
-            ``2 * hidden_features``. The first ``hidden_features`` outputs are
-            the gate half and the remaining outputs are the up half. Its
-            weight is initialized from
+        gate_up_proj: The fused projection from the input width to twice the
+            hidden width. The first half of the outputs is the gate half and
+            the second half is the up half. Its weight is initialized from
             :math:`\mathcal{U}(-\sqrt{k}, \sqrt{k})`, where
             :math:`k = 1 / \text{in\_features}`, and its bias, when present,
             is initialized in the same range.
         activation: The activation module applied to the gate half.
-        down_proj: The projection from ``hidden_features`` to ``out_features``.
+        down_proj: The projection from the hidden width to the output width.
             Its weight is initialized from
             :math:`\mathcal{U}(-\sqrt{k}, \sqrt{k})`, where
             :math:`k = 1 / \text{hidden\_features}`, and its bias, when
@@ -172,7 +156,10 @@ class GatedFeedForward(torch.nn.Module):
 
     Examples::
 
-        >>> m = GatedFeedForward(20, 64, 30)
+        >>> m = GatedFeedForward.Config(
+        ...     gate_up_proj=Linear.Config(in_features=20, out_features=128),
+        ...     down_proj=Linear.Config(in_features=64, out_features=30),
+        ... ).build()
         >>> input = torch.randn(8, 20)
         >>> output = m(input)
         >>> print(output.size())
@@ -180,45 +167,44 @@ class GatedFeedForward(torch.nn.Module):
 
     """
 
-    __constants__: ClassVar[list[str]] = ["in_features", "hidden_features", "out_features"]
-
-    def __init__(
-        self: Self,
-        in_features: int,
-        hidden_features: int,
-        out_features: int,
-        activation: Callable[..., torch.nn.Module] = torch.nn.SiLU,
-        bias: bool | tuple[bool, bool] = True,
-        device: Device = None,
-        dtype: torch.dtype | None = None,
-    ) -> None:
+    @dataclass(frozen=True, slots=True, kw_only=True)
+    class Config(Configurable.Config["GatedFeedForward"]):
         """
-        Initialize the gated feed-forward network.
+        The config of ``GatedFeedForward``.
+
+        Attributes:
+            gate_up_proj: The fused projection from the input width to twice the hidden width.
+            activation: The activation module applied to the gate half.
+            down_proj: The projection from the hidden width to the output width.
+
+        """
+
+        gate_up_proj: Linear.Config
+        activation: Module.Config = field(default_factory=SiLU.Config)
+        down_proj: Linear.Config
+
+    def __init__(self: Self, config: GatedFeedForward.Config) -> None:
+        """
+        Initialize the gated feed-forward network from its config.
 
         Args:
-            in_features: Size of each input sample.
-            hidden_features: Size of each of the two parallel projections.
-            out_features: Size of each output sample.
-            activation: The activation module type or factory.
-            bias: A boolean sets the bias of both ``gate_up_proj`` and
-                ``down_proj``; a two-element tuple sets them separately.
-                Default: ``True``
-            device: The device of the parameters.
-            dtype: The dtype of the parameters.
+            config: The config of this network.
 
         Raises:
-            ValueError: If ``bias`` is a tuple whose length is not 2.
+            ValueError: If ``config.gate_up_proj.out_features`` does not equal
+                twice ``config.down_proj.in_features``.
 
         """
+        if config.gate_up_proj.out_features != config.down_proj.in_features * 2:
+            raise ValueError(
+                f"gate_up_proj.out_features ({config.gate_up_proj.out_features}) must equal "
+                f"twice down_proj.in_features ({config.down_proj.in_features})."
+            )
+
         super().__init__()
-        factory_kwargs = {"device": device, "dtype": dtype}
-        gate_up_bias, down_bias = (bias, bias) if isinstance(bias, bool) else bias
-        self.in_features = in_features
-        self.hidden_features = hidden_features
-        self.out_features = out_features
-        self.gate_up_proj = torch.nn.Linear(in_features, 2 * hidden_features, bias=gate_up_bias, **factory_kwargs)
-        self.activation = activation()
-        self.down_proj = torch.nn.Linear(hidden_features, out_features, bias=down_bias, **factory_kwargs)
+        self.gate_up_proj = config.gate_up_proj.build()
+        self.activation = config.activation.build()
+        self.down_proj = config.down_proj.build()
 
     def forward(self: Self, input: torch.Tensor) -> torch.Tensor:
         """
@@ -233,18 +219,6 @@ class GatedFeedForward(torch.nn.Module):
         """
         gate, up = self.gate_up_proj(input).tensor_split(2, dim=-1)
         return self.down_proj(self.activation(gate) * up)
-
-    def extra_repr(self: Self) -> str:
-        """
-        Return the extra representation of the module.
-
-        Returns:
-            A string describing the module configuration.
-
-        """
-        return (
-            f"in_features={self.in_features}, hidden_features={self.hidden_features}, out_features={self.out_features}"
-        )
 
 
 class GroupedFeedForward(torch.nn.Module):
