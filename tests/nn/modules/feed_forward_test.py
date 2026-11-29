@@ -118,13 +118,11 @@ def test_feed_forward_init_applies_bias_per_projection(up_bias: bool, down_bias:
 
 def test_feed_forward_init_rejects_mismatched_projection_widths() -> None:
     """Test that the projections must agree on the hidden width."""
-    config = FeedForward.Config(
-        up_proj=Linear.Config(in_features=3, out_features=5),
-        down_proj=Linear.Config(in_features=4, out_features=4),
-    )
-
     with pytest.raises(ValueError, match="must equal"):
-        config.build()
+        FeedForward.Config(
+            up_proj=Linear.Config(in_features=3, out_features=5),
+            down_proj=Linear.Config(in_features=4, out_features=4),
+        )
 
 
 def test_feed_forward_init_respects_dtype() -> None:
@@ -374,13 +372,11 @@ def test_gated_feed_forward_init_applies_bias_per_projection(gate_up_bias: bool,
 
 def test_gated_feed_forward_init_rejects_mismatched_projection_widths() -> None:
     """Test that the fused projection must emit twice the hidden width."""
-    config = GatedFeedForward.Config(
-        gate_up_proj=Linear.Config(in_features=3, out_features=8),
-        down_proj=Linear.Config(in_features=5, out_features=4),
-    )
-
     with pytest.raises(ValueError, match="must equal"):
-        config.build()
+        GatedFeedForward.Config(
+            gate_up_proj=Linear.Config(in_features=3, out_features=8),
+            down_proj=Linear.Config(in_features=5, out_features=4),
+        )
 
 
 def test_gated_feed_forward_init_respects_dtype() -> None:
@@ -663,24 +659,20 @@ def test_grouped_feed_forward_init_applies_bias_per_projection(up_bias: bool, do
 
 def test_grouped_feed_forward_init_rejects_mismatched_num_groups() -> None:
     """Test that both projections must use the same number of groups."""
-    config = GroupedFeedForward.Config(
-        up_proj=GroupedLinear.Config(num_groups=3, in_features=8, out_features=16),
-        down_proj=GroupedLinear.Config(num_groups=2, in_features=16, out_features=4),
-    )
-
     with pytest.raises(ValueError, match="num_groups"):
-        config.build()
+        GroupedFeedForward.Config(
+            up_proj=GroupedLinear.Config(num_groups=3, in_features=8, out_features=16),
+            down_proj=GroupedLinear.Config(num_groups=2, in_features=16, out_features=4),
+        )
 
 
 def test_grouped_feed_forward_init_rejects_mismatched_projection_widths() -> None:
     """Test that the projections must agree on the hidden width."""
-    config = GroupedFeedForward.Config(
-        up_proj=GroupedLinear.Config(num_groups=3, in_features=8, out_features=16),
-        down_proj=GroupedLinear.Config(num_groups=3, in_features=15, out_features=4),
-    )
-
     with pytest.raises(ValueError, match="must equal"):
-        config.build()
+        GroupedFeedForward.Config(
+            up_proj=GroupedLinear.Config(num_groups=3, in_features=8, out_features=16),
+            down_proj=GroupedLinear.Config(num_groups=3, in_features=15, out_features=4),
+        )
 
 
 def test_grouped_feed_forward_init_respects_dtype() -> None:
@@ -1145,24 +1137,20 @@ def test_gated_grouped_feed_forward_init_applies_bias_per_projection(
 
 def test_gated_grouped_feed_forward_init_rejects_mismatched_num_groups() -> None:
     """Test that both projections must use the same number of groups."""
-    config = GatedGroupedFeedForward.Config(
-        gate_up_proj=GroupedLinear.Config(num_groups=3, in_features=8, out_features=32),
-        down_proj=GroupedLinear.Config(num_groups=2, in_features=16, out_features=4),
-    )
-
     with pytest.raises(ValueError, match="num_groups"):
-        config.build()
+        GatedGroupedFeedForward.Config(
+            gate_up_proj=GroupedLinear.Config(num_groups=3, in_features=8, out_features=32),
+            down_proj=GroupedLinear.Config(num_groups=2, in_features=16, out_features=4),
+        )
 
 
 def test_gated_grouped_feed_forward_init_rejects_mismatched_projection_widths() -> None:
     """Test that the fused projection must emit twice the hidden width."""
-    config = GatedGroupedFeedForward.Config(
-        gate_up_proj=GroupedLinear.Config(num_groups=3, in_features=8, out_features=30),
-        down_proj=GroupedLinear.Config(num_groups=3, in_features=16, out_features=4),
-    )
-
     with pytest.raises(ValueError, match="must equal"):
-        config.build()
+        GatedGroupedFeedForward.Config(
+            gate_up_proj=GroupedLinear.Config(num_groups=3, in_features=8, out_features=30),
+            down_proj=GroupedLinear.Config(num_groups=3, in_features=16, out_features=4),
+        )
 
 
 def test_gated_grouped_feed_forward_init_respects_dtype() -> None:

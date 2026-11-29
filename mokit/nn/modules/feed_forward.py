@@ -69,11 +69,23 @@ class FeedForward(Module):
             activation: The activation module applied between the projections.
             down_proj: The projection from the hidden width to the output width.
 
+        Raises:
+            ValueError: If ``up_proj.out_features`` does not equal
+                ``down_proj.in_features``.
+
         """
 
         up_proj: Linear.Config
         activation: Module.Config = field(default_factory=SiLU.Config)
         down_proj: Linear.Config
+
+        def __post_init__(self: Self) -> None:
+            """Validate that the projections agree on the hidden width."""
+            if self.up_proj.out_features != self.down_proj.in_features:
+                raise ValueError(
+                    f"up_proj.out_features ({self.up_proj.out_features}) must equal "
+                    f"down_proj.in_features ({self.down_proj.in_features})."
+                )
 
     def __init__(self: Self, config: FeedForward.Config) -> None:
         """
@@ -82,17 +94,7 @@ class FeedForward(Module):
         Args:
             config: The config of this network.
 
-        Raises:
-            ValueError: If ``config.up_proj.out_features`` does not equal
-                ``config.down_proj.in_features``.
-
         """
-        if config.up_proj.out_features != config.down_proj.in_features:
-            raise ValueError(
-                f"up_proj.out_features ({config.up_proj.out_features}) must equal "
-                f"down_proj.in_features ({config.down_proj.in_features})."
-            )
-
         super().__init__()
         self.up_proj = config.up_proj.build()
         self.activation = config.activation.build()
@@ -175,11 +177,23 @@ class GatedFeedForward(Module):
             activation: The activation module applied to the gate half.
             down_proj: The projection from the hidden width to the output width.
 
+        Raises:
+            ValueError: If ``gate_up_proj.out_features`` does not equal
+                twice ``down_proj.in_features``.
+
         """
 
         gate_up_proj: Linear.Config
         activation: Module.Config = field(default_factory=SiLU.Config)
         down_proj: Linear.Config
+
+        def __post_init__(self: Self) -> None:
+            """Validate that the fused projection emits twice the hidden width."""
+            if self.gate_up_proj.out_features != self.down_proj.in_features * 2:
+                raise ValueError(
+                    f"gate_up_proj.out_features ({self.gate_up_proj.out_features}) must equal "
+                    f"twice down_proj.in_features ({self.down_proj.in_features})."
+                )
 
     def __init__(self: Self, config: GatedFeedForward.Config) -> None:
         """
@@ -188,17 +202,7 @@ class GatedFeedForward(Module):
         Args:
             config: The config of this network.
 
-        Raises:
-            ValueError: If ``config.gate_up_proj.out_features`` does not equal
-                twice ``config.down_proj.in_features``.
-
         """
-        if config.gate_up_proj.out_features != config.down_proj.in_features * 2:
-            raise ValueError(
-                f"gate_up_proj.out_features ({config.gate_up_proj.out_features}) must equal "
-                f"twice down_proj.in_features ({config.down_proj.in_features})."
-            )
-
         super().__init__()
         self.gate_up_proj = config.gate_up_proj.build()
         self.activation = config.activation.build()
@@ -288,11 +292,30 @@ class GroupedFeedForward(Module):
             activation: The activation module applied to the hidden projection.
             down_proj: The projection from the hidden width to the output width.
 
+        Raises:
+            ValueError: If either of the following holds:
+                - ``up_proj.num_groups`` does not equal ``down_proj.num_groups``;
+                - ``up_proj.out_features`` does not equal ``down_proj.in_features``.
+
         """
 
         up_proj: GroupedLinear.Config
         activation: Module.Config = field(default_factory=SiLU.Config)
         down_proj: GroupedLinear.Config
+
+        def __post_init__(self: Self) -> None:
+            """Validate that the projections agree on the group count and hidden width."""
+            if self.up_proj.num_groups != self.down_proj.num_groups:
+                raise ValueError(
+                    f"up_proj.num_groups ({self.up_proj.num_groups}) must equal "
+                    f"down_proj.num_groups ({self.down_proj.num_groups})."
+                )
+
+            if self.up_proj.out_features != self.down_proj.in_features:
+                raise ValueError(
+                    f"up_proj.out_features ({self.up_proj.out_features}) must equal "
+                    f"down_proj.in_features ({self.down_proj.in_features})."
+                )
 
     def __init__(self: Self, config: GroupedFeedForward.Config) -> None:
         """
@@ -301,25 +324,7 @@ class GroupedFeedForward(Module):
         Args:
             config: The config of this network.
 
-        Raises:
-            ValueError: If ``config.up_proj.num_groups`` does not equal
-                ``config.down_proj.num_groups``.
-            ValueError: If ``config.up_proj.out_features`` does not equal
-                ``config.down_proj.in_features``.
-
         """
-        if config.up_proj.num_groups != config.down_proj.num_groups:
-            raise ValueError(
-                f"up_proj.num_groups ({config.up_proj.num_groups}) must equal "
-                f"down_proj.num_groups ({config.down_proj.num_groups})."
-            )
-
-        if config.up_proj.out_features != config.down_proj.in_features:
-            raise ValueError(
-                f"up_proj.out_features ({config.up_proj.out_features}) must equal "
-                f"down_proj.in_features ({config.down_proj.in_features})."
-            )
-
         super().__init__()
         self.up_proj = config.up_proj.build()
         self.activation = config.activation.build()
@@ -434,11 +439,30 @@ class GatedGroupedFeedForward(Module):
             activation: The activation module applied to the gate half.
             down_proj: The projection from the hidden width to the output width.
 
+        Raises:
+            ValueError: If either of the following holds:
+                - ``gate_up_proj.num_groups`` does not equal ``down_proj.num_groups``;
+                - ``gate_up_proj.out_features`` does not equal twice ``down_proj.in_features``.
+
         """
 
         gate_up_proj: GroupedLinear.Config
         activation: Module.Config = field(default_factory=SiLU.Config)
         down_proj: GroupedLinear.Config
+
+        def __post_init__(self: Self) -> None:
+            """Validate that the projections agree on the group count and hidden width."""
+            if self.gate_up_proj.num_groups != self.down_proj.num_groups:
+                raise ValueError(
+                    f"gate_up_proj.num_groups ({self.gate_up_proj.num_groups}) must equal "
+                    f"down_proj.num_groups ({self.down_proj.num_groups})."
+                )
+
+            if self.gate_up_proj.out_features != 2 * self.down_proj.in_features:
+                raise ValueError(
+                    f"gate_up_proj.out_features ({self.gate_up_proj.out_features}) must equal "
+                    f"twice down_proj.in_features ({self.down_proj.in_features})."
+                )
 
     def __init__(self: Self, config: GatedGroupedFeedForward.Config) -> None:
         """
@@ -447,25 +471,7 @@ class GatedGroupedFeedForward(Module):
         Args:
             config: The config of this network.
 
-        Raises:
-            ValueError: If ``config.gate_up_proj.num_groups`` does not equal
-                ``config.down_proj.num_groups``.
-            ValueError: If ``config.gate_up_proj.out_features`` does not equal
-                twice ``config.down_proj.in_features``.
-
         """
-        if config.gate_up_proj.num_groups != config.down_proj.num_groups:
-            raise ValueError(
-                f"gate_up_proj.num_groups ({config.gate_up_proj.num_groups}) must equal "
-                f"down_proj.num_groups ({config.down_proj.num_groups})."
-            )
-
-        if config.gate_up_proj.out_features != 2 * config.down_proj.in_features:
-            raise ValueError(
-                f"gate_up_proj.out_features ({config.gate_up_proj.out_features}) must equal "
-                f"twice down_proj.in_features ({config.down_proj.in_features})."
-            )
-
         super().__init__()
         self.gate_up_proj = config.gate_up_proj.build()
         self.activation = config.activation.build()
