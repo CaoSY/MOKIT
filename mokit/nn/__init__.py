@@ -3,6 +3,7 @@
 
 """Configurable neural network modules."""
 
-from mokit.nn.modules import Module
+from mokit.nn import modules
+from mokit.nn.modules import *  # noqa: F403
 
-__all__ = ["Module"]
+__all__ = list(modules.__all__)

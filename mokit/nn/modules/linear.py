@@ -4,12 +4,47 @@
 """Linear layer implementations."""
 
 import math
+from dataclasses import dataclass
 from typing import ClassVar, Self, cast
 
 import torch
 import torch.nn.functional as F
 from torch.nn import init
 from torch.types import Device
+
+from mokit.core.configurable import Configurable
+from mokit.nn.modules.module import Module
+from mokit.types import DType
+
+
+class Linear(torch.nn.Linear, Module):
+    """A configurable version of ``torch.nn.Linear``."""
+
+    @dataclass(frozen=True, slots=True, kw_only=True)
+    class Config(Configurable.Config["Linear"]):
+        """The config of ``Linear``."""
+
+        in_features: int
+        out_features: int
+        bias: bool = True
+        device: Device = None
+        dtype: DType = None
+
+    def __init__(self: Self, config: Linear.Config) -> None:
+        """
+        Initialize the linear layer from its config.
+
+        Args:
+            config: The config of this layer.
+
+        """
+        super().__init__(
+            in_features=config.in_features,
+            out_features=config.out_features,
+            bias=config.bias,
+            device=config.device,
+            dtype=config.dtype,
+        )
 
 
 class BatchedLinear(torch.nn.Module):
