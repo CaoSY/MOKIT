@@ -9,7 +9,7 @@ from typing import ClassVar, Self
 import torch
 from torch.types import Device
 
-from mokit.components.linear import GroupedLinear
+from mokit.nn.modules.linear import GroupedLinear
 from mokit.types import DType
 
 
@@ -380,9 +380,21 @@ class GroupedFeedForward(torch.nn.Module):
         self.in_features = in_features
         self.hidden_features = hidden_features
         self.out_features = out_features
-        self.up_proj = GroupedLinear(num_groups, in_features, hidden_features, bias=up_bias, **factory_kwargs)
+        self.up_proj = GroupedLinear.Config(
+            num_groups=num_groups,
+            in_features=in_features,
+            out_features=hidden_features,
+            bias=up_bias,
+            **factory_kwargs,
+        ).build()
         self.activation = activation()
-        self.down_proj = GroupedLinear(num_groups, hidden_features, out_features, bias=down_bias, **factory_kwargs)
+        self.down_proj = GroupedLinear.Config(
+            num_groups=num_groups,
+            in_features=hidden_features,
+            out_features=out_features,
+            bias=down_bias,
+            **factory_kwargs,
+        ).build()
 
     def forward(
         self: Self,
@@ -554,9 +566,21 @@ class GatedGroupedFeedForward(torch.nn.Module):
         self.in_features = in_features
         self.hidden_features = hidden_features
         self.out_features = out_features
-        self.gate_up_proj = GroupedLinear(num_groups, in_features, 2 * hidden_features, gate_up_bias, **factory_kwargs)
+        self.gate_up_proj = GroupedLinear.Config(
+            num_groups=num_groups,
+            in_features=in_features,
+            out_features=2 * hidden_features,
+            bias=gate_up_bias,
+            **factory_kwargs,
+        ).build()
         self.activation = activation()
-        self.down_proj = GroupedLinear(num_groups, hidden_features, out_features, bias=down_bias, **factory_kwargs)
+        self.down_proj = GroupedLinear.Config(
+            num_groups=num_groups,
+            in_features=hidden_features,
+            out_features=out_features,
+            bias=down_bias,
+            **factory_kwargs,
+        ).build()
 
     def forward(
         self: Self,

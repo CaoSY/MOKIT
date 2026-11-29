@@ -18,7 +18,7 @@ from mokit.components.feed_forward import (
     GatedGroupedFeedForward,
     GroupedFeedForward,
 )
-from mokit.components.linear import GroupedLinear
+from mokit.nn.modules.linear import GroupedLinear
 from mokit.types import DType
 
 # ==============================================================================

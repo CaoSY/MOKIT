@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 CaoSY
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Tests for :mod:`mokit.components.linear`."""
+"""Tests for :mod:`mokit.nn.modules.linear`."""
 
 import math
 
@@ -9,7 +9,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from mokit.components.linear import BatchedLinear, GroupedLinear
+from mokit.nn.modules.linear import BatchedLinear, GroupedLinear
 
 # ==============================================================================
 # BatchedLinear
@@ -23,7 +23,7 @@ from mokit.components.linear import BatchedLinear, GroupedLinear
 
 def test_init_stores_flattened_parameters() -> None:
     """Test that __init__ stores weight and bias in flattened shapes."""
-    module = BatchedLinear(2, 3, 4)
+    module = BatchedLinear.Config(batches=2, in_features=3, out_features=4).build()
 
     assert module.batches == 2
     assert module.in_features == 3
@@ -37,7 +37,7 @@ def test_init_stores_flattened_parameters() -> None:
 
 def test_init_without_bias_registers_no_bias_parameter() -> None:
     """Test that bias=False leaves the bias unset."""
-    module = BatchedLinear(2, 3, 4, bias=False)
+    module = BatchedLinear.Config(batches=2, in_features=3, out_features=4, bias=False).build()
 
     assert module.bias is None
     assert list(dict(module.named_parameters())) == ["weight"]
@@ -45,7 +45,7 @@ def test_init_without_bias_registers_no_bias_parameter() -> None:
 
 def test_init_respects_dtype() -> None:
     """Test that __init__ uses the requested parameter dtype."""
-    module = BatchedLinear(2, 3, 4, dtype=torch.float64)
+    module = BatchedLinear.Config(batches=2, in_features=3, out_features=4, dtype=torch.float64).build()
 
     assert module.weight.dtype is torch.float64
     assert module.bias is not None
@@ -59,7 +59,7 @@ def test_init_respects_dtype() -> None:
 
 def test_reset_parameters_initializes_within_linear_bounds() -> None:
     """Test that reset_parameters initializes parameters within nn.Linear bounds."""
-    module = BatchedLinear(2, 3, 4)
+    module = BatchedLinear.Config(batches=2, in_features=3, out_features=4).build()
     bound = 1 / math.sqrt(module.in_features)
 
     assert module.weight.abs().max().item() <= bound
@@ -70,7 +70,7 @@ def test_reset_parameters_initializes_within_linear_bounds() -> None:
 def test_reset_parameters_rejects_zero_in_features() -> None:
     """Test that reset_parameters rejects an invalid in_features value."""
     with pytest.raises(ValueError, match="in_features must be > 0"):
-        BatchedLinear(2, 0, 4)
+        BatchedLinear.Config(batches=2, in_features=0, out_features=4).build()
 
 
 # ------------------------------------------------------------------------------
@@ -101,7 +101,7 @@ def test_forward_matches_per_batch_linear(
 ) -> None:
     """Test that forward matches independent linear layers per batch."""
     torch.manual_seed(0)
-    module = BatchedLinear(2, 3, 4, bias=bias)
+    module = BatchedLinear.Config(batches=2, in_features=3, out_features=4, bias=bias).build()
     input = torch.randn(input_shape)
 
     output = module(input)
@@ -114,7 +114,7 @@ def test_forward_matches_per_batch_linear(
 def test_forward_supports_single_batch() -> None:
     """Test that a module with one batch matches a single linear layer."""
     torch.manual_seed(0)
-    module = BatchedLinear(1, 3, 4)
+    module = BatchedLinear.Config(batches=1, in_features=3, out_features=4).build()
     input = torch.randn(1, 5, 3)
 
     torch.testing.assert_close(module(input), _reference_forward(module, input))
@@ -122,7 +122,7 @@ def test_forward_supports_single_batch() -> None:
 
 def test_forward_uses_each_batch_weight() -> None:
     """Test that each batch uses its own weight rows."""
-    module = BatchedLinear(2, 3, 2, bias=False)
+    module = BatchedLinear.Config(batches=2, in_features=3, out_features=2, bias=False).build()
     with torch.no_grad():
         module.weight.zero_()
         module.weight[0].fill_(1.0)
@@ -140,7 +140,7 @@ def test_forward_rejects_fewer_than_two_dimensions(
     input_shape: tuple[int, ...],
 ) -> None:
     """Test that forward rejects inputs with fewer than two dimensions."""
-    module = BatchedLinear(1, 3, 4)
+    module = BatchedLinear.Config(batches=1, in_features=3, out_features=4).build()
 
     with pytest.raises(ValueError, match="expects input of shape"):
         module(torch.ones(input_shape))
@@ -148,7 +148,7 @@ def test_forward_rejects_fewer_than_two_dimensions(
 
 def test_forward_rejects_wrong_batch_size() -> None:
     """Test that forward rejects an input with the wrong batch dimension."""
-    module = BatchedLinear(2, 3, 4)
+    module = BatchedLinear.Config(batches=2, in_features=3, out_features=4).build()
 
     with pytest.raises(ValueError, match="batches=2"):
         module(torch.randn(3, 5, 3))
@@ -161,7 +161,7 @@ def test_forward_delegates_last_dimension_check_to_bmm(
     bias: bool,
 ) -> None:
     """Test that bmm rejects a last dimension that is not in_features."""
-    module = BatchedLinear(2, 3, 4, bias=bias)
+    module = BatchedLinear.Config(batches=2, in_features=3, out_features=4, bias=bias).build()
 
     with pytest.raises(RuntimeError, match="Expected size for first two dimensions"):
         module(torch.randn(2, 5, last_dim))
@@ -169,7 +169,7 @@ def test_forward_delegates_last_dimension_check_to_bmm(
 
 def test_forward_preserves_dtype() -> None:
     """Test that forward preserves the parameter dtype."""
-    module = BatchedLinear(2, 3, 4, dtype=torch.float64)
+    module = BatchedLinear.Config(batches=2, in_features=3, out_features=4, dtype=torch.float64).build()
     input = torch.randn(2, 5, 3, dtype=torch.float64)
 
     assert module(input).dtype is torch.float64
@@ -179,7 +179,7 @@ def test_forward_preserves_dtype() -> None:
 def test_forward_backward_computes_gradients(bias: bool) -> None:
     """Test that forward supports autograd for input, weight, and bias."""
     torch.manual_seed(0)
-    module = BatchedLinear(2, 3, 4, bias=bias)
+    module = BatchedLinear.Config(batches=2, in_features=3, out_features=4, bias=bias).build()
     input = torch.randn(2, 5, 3, requires_grad=True)
 
     module(input).sum().backward()
@@ -203,14 +203,14 @@ def test_forward_backward_computes_gradients(bias: bool) -> None:
 
 def test_extra_repr_reports_configuration() -> None:
     """Test that extra_repr reports the module configuration."""
-    module = BatchedLinear(2, 3, 4)
+    module = BatchedLinear.Config(batches=2, in_features=3, out_features=4).build()
 
     assert module.extra_repr() == "batches=2, in_features=3, out_features=4, bias=True"
 
 
 def test_extra_repr_reports_missing_bias() -> None:
     """Test that extra_repr reports bias=False."""
-    module = BatchedLinear(2, 3, 4, bias=False)
+    module = BatchedLinear.Config(batches=2, in_features=3, out_features=4, bias=False).build()
 
     assert module.extra_repr() == "batches=2, in_features=3, out_features=4, bias=False"
 
@@ -227,7 +227,7 @@ def test_extra_repr_reports_missing_bias() -> None:
 
 def test_grouped_init_stores_flattened_parameters() -> None:
     """Test that GroupedLinear.__init__ stores flattened parameters."""
-    module = GroupedLinear(2, 3, 4)
+    module = GroupedLinear.Config(num_groups=2, in_features=3, out_features=4).build()
 
     assert module.num_groups == 2
     assert module.in_features == 3
@@ -240,8 +240,8 @@ def test_grouped_init_stores_flattened_parameters() -> None:
 
 
 def test_grouped_init_without_bias_registers_no_bias_parameter() -> None:
-    """Test that GroupedLinear(bias=False) leaves the bias unset."""
-    module = GroupedLinear(2, 3, 4, bias=False)
+    """Test that bias=False leaves the bias unset."""
+    module = GroupedLinear.Config(num_groups=2, in_features=3, out_features=4, bias=False).build()
 
     assert module.bias is None
     assert list(dict(module.named_parameters())) == ["weight"]
@@ -249,7 +249,7 @@ def test_grouped_init_without_bias_registers_no_bias_parameter() -> None:
 
 def test_grouped_init_respects_dtype() -> None:
     """Test that GroupedLinear.__init__ uses the requested parameter dtype."""
-    module = GroupedLinear(2, 3, 4, dtype=torch.float64)
+    module = GroupedLinear.Config(num_groups=2, in_features=3, out_features=4, dtype=torch.float64).build()
 
     assert module.weight.dtype is torch.float64
     assert module.bias is not None
@@ -258,7 +258,7 @@ def test_grouped_init_respects_dtype() -> None:
 
 def test_grouped_init_allows_zero_in_features() -> None:
     """Test that zero in_features produces empty weights and zero bias."""
-    module = GroupedLinear(2, 0, 4)
+    module = GroupedLinear.Config(num_groups=2, in_features=0, out_features=4).build()
 
     assert module.weight.shape == (8, 0)
     assert module.weight.numel() == 0
@@ -270,7 +270,7 @@ def test_grouped_init_allows_zero_in_features() -> None:
 def test_grouped_init_rejects_negative_in_features() -> None:
     """Test that negative dimensions are rejected by torch.empty."""
     with pytest.raises(RuntimeError, match="negative dimension"):
-        GroupedLinear(2, -1, 4)
+        GroupedLinear.Config(num_groups=2, in_features=-1, out_features=4).build()
 
 
 # ------------------------------------------------------------------------------
@@ -281,7 +281,7 @@ def test_grouped_init_rejects_negative_in_features() -> None:
 def test_grouped_reset_parameters_matches_uniform_initialization() -> None:
     """Test that parameters match independent uniform initialization."""
     torch.manual_seed(0)
-    module = GroupedLinear(2, 8, 4)
+    module = GroupedLinear.Config(num_groups=2, in_features=8, out_features=4).build()
     bound = 1 / math.sqrt(module.in_features)
 
     torch.manual_seed(0)
@@ -295,7 +295,7 @@ def test_grouped_reset_parameters_matches_uniform_initialization() -> None:
 
 def test_grouped_reset_parameters_uses_zero_bound_for_zero_in_features() -> None:
     """Test that zero in_features uses a zero initialization bound."""
-    module = GroupedLinear(2, 0, 4)
+    module = GroupedLinear.Config(num_groups=2, in_features=0, out_features=4).build()
 
     assert module.bias is not None
     assert torch.count_nonzero(module.bias) == 0
@@ -352,7 +352,7 @@ def test_grouped_forward_2d_matches_per_group_linear(
 ) -> None:
     """Test that 2D forward matches independent linear layers per group."""
     torch.manual_seed(0)
-    module = GroupedLinear(3, 16, 8, bias=bias, dtype=dtype)
+    module = GroupedLinear.Config(num_groups=3, in_features=16, out_features=8, bias=bias, dtype=dtype).build()
     input = torch.randn(10, 16, dtype=dtype)
     offs = torch.tensor([2, 5, 10], dtype=torch.int32)
 
@@ -378,7 +378,7 @@ def test_grouped_forward_3d_matches_stacked_linear(
 ) -> None:
     """Test that 3D forward matches independent linear layers per group."""
     torch.manual_seed(0)
-    module = GroupedLinear(3, 16, 8, bias=bias, dtype=dtype)
+    module = GroupedLinear.Config(num_groups=3, in_features=16, out_features=8, bias=bias, dtype=dtype).build()
     input = torch.randn(3, 4, 16, dtype=dtype)
 
     output = module(input)
@@ -389,7 +389,7 @@ def test_grouped_forward_3d_matches_stacked_linear(
 
 def test_grouped_forward_handles_zero_rows_per_group() -> None:
     """Test that 3D input with zero rows per group produces an empty output."""
-    module = GroupedLinear(3, 16, 8)
+    module = GroupedLinear.Config(num_groups=3, in_features=16, out_features=8).build()
 
     output = module(torch.empty(3, 0, 16))
 
@@ -398,7 +398,7 @@ def test_grouped_forward_handles_zero_rows_per_group() -> None:
 
 def test_grouped_forward_uses_each_group_weight() -> None:
     """Test that each group uses its own weight rows."""
-    module = GroupedLinear(3, 8, 2, bias=False)
+    module = GroupedLinear.Config(num_groups=3, in_features=8, out_features=2, bias=False).build()
     with torch.no_grad():
         weight = module.weight.reshape(3, 2, 8)
         for group in range(3):
@@ -414,7 +414,7 @@ def test_grouped_forward_uses_each_group_weight() -> None:
 
 def test_grouped_forward_uses_each_group_bias() -> None:
     """Test that each group uses its own bias rows."""
-    module = GroupedLinear(3, 8, 2, bias=True)
+    module = GroupedLinear.Config(num_groups=3, in_features=8, out_features=2, bias=True).build()
     bias = module.bias
     assert bias is not None
     with torch.no_grad():
@@ -432,7 +432,7 @@ def test_grouped_forward_uses_each_group_bias() -> None:
 def test_grouped_forward_supports_single_group() -> None:
     """Test that a single group matches one linear layer."""
     torch.manual_seed(0)
-    module = GroupedLinear(1, 16, 8)
+    module = GroupedLinear.Config(num_groups=1, in_features=16, out_features=8).build()
     input = torch.randn(10, 16)
     offs = torch.tensor([10], dtype=torch.int32)
 
@@ -444,7 +444,7 @@ def test_grouped_forward_supports_single_group() -> None:
 def test_grouped_forward_supports_empty_groups() -> None:
     """Test that groups with no rows are skipped correctly."""
     torch.manual_seed(0)
-    module = GroupedLinear(3, 16, 8)
+    module = GroupedLinear.Config(num_groups=3, in_features=16, out_features=8).build()
     input = torch.randn(10, 16)
     offs = torch.tensor([2, 2, 10], dtype=torch.int32)
 
@@ -461,7 +461,7 @@ def test_grouped_forward_supports_empty_groups() -> None:
 def test_grouped_forward_supports_empty_boundary_groups(offs_values: list[int]) -> None:
     """Test that an empty first or last group is handled correctly."""
     torch.manual_seed(0)
-    module = GroupedLinear(3, 16, 8)
+    module = GroupedLinear.Config(num_groups=3, in_features=16, out_features=8).build()
     input = torch.randn(10, 16)
     offs = torch.tensor(offs_values, dtype=torch.int32)
 
@@ -474,7 +474,7 @@ def test_grouped_forward_supports_empty_boundary_groups(offs_values: list[int]) 
 def test_grouped_forward_matches_reference_before_tail(bias: bool) -> None:
     """Test that rows before offs[-1] match the per-group reference."""
     torch.manual_seed(0)
-    module = GroupedLinear(3, 16, 8, bias=bias)
+    module = GroupedLinear.Config(num_groups=3, in_features=16, out_features=8, bias=bias).build()
     input = torch.randn(10, 16)
     offs = torch.tensor([2, 5, 8], dtype=torch.int32)
 
@@ -489,7 +489,7 @@ def test_grouped_forward_matches_reference_before_tail(bias: bool) -> None:
 def test_grouped_forward_matches_reference_before_tail_with_empty_last_group(bias: bool) -> None:
     """Test tail rows after an empty last group leave valid rows unchanged."""
     torch.manual_seed(0)
-    module = GroupedLinear(3, 16, 8, bias=bias)
+    module = GroupedLinear.Config(num_groups=3, in_features=16, out_features=8, bias=bias).build()
     input = torch.randn(10, 16)
     offs = torch.tensor([2, 5, 5], dtype=torch.int32)
 
@@ -503,7 +503,7 @@ def test_grouped_forward_matches_reference_before_tail_with_empty_last_group(bia
 @pytest.mark.parametrize("bias", [True, False], ids=["bias", "no_bias"])
 def test_grouped_forward_handles_all_rows_as_tail(bias: bool) -> None:
     """Test that offsets ending at zero leave every output row unspecified."""
-    module = GroupedLinear(3, 16, 8, bias=bias)
+    module = GroupedLinear.Config(num_groups=3, in_features=16, out_features=8, bias=bias).build()
     input = torch.randn(10, 16)
     offs = torch.tensor([0, 0, 0], dtype=torch.int32)
 
@@ -515,7 +515,7 @@ def test_grouped_forward_handles_all_rows_as_tail(bias: bool) -> None:
 def test_grouped_forward_matches_reference_before_tail_with_single_group() -> None:
     """Test tail rows with a single group."""
     torch.manual_seed(0)
-    module = GroupedLinear(1, 16, 8)
+    module = GroupedLinear.Config(num_groups=1, in_features=16, out_features=8).build()
     input = torch.randn(10, 16)
     offs = torch.tensor([5], dtype=torch.int32)
 
@@ -528,7 +528,7 @@ def test_grouped_forward_matches_reference_before_tail_with_single_group() -> No
 @pytest.mark.parametrize("bias", [True, False], ids=["bias", "no_bias"])
 def test_grouped_forward_handles_empty_input(bias: bool) -> None:
     """Test that empty inputs produce empty outputs."""
-    module = GroupedLinear(3, 16, 8, bias=bias)
+    module = GroupedLinear.Config(num_groups=3, in_features=16, out_features=8, bias=bias).build()
     offs = torch.tensor([0, 0, 0], dtype=torch.int32)
 
     output = module(torch.empty(0, 16), offs=offs)
@@ -539,7 +539,7 @@ def test_grouped_forward_handles_empty_input(bias: bool) -> None:
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16], ids=["fp32", "bf16"])
 def test_grouped_forward_preserves_dtype(dtype: torch.dtype) -> None:
     """Test that forward preserves the input dtype."""
-    module = GroupedLinear(3, 16, 8, dtype=dtype)
+    module = GroupedLinear.Config(num_groups=3, in_features=16, out_features=8, dtype=dtype).build()
     input = torch.randn(10, 16, dtype=dtype)
     offs = torch.tensor([2, 5, 10], dtype=torch.int32)
 
@@ -549,7 +549,7 @@ def test_grouped_forward_preserves_dtype(dtype: torch.dtype) -> None:
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16], ids=["fp32", "bf16"])
 def test_grouped_forward_accepts_matching_out_dtype(dtype: torch.dtype) -> None:
     """Test that out_dtype matching the input dtype is accepted."""
-    module = GroupedLinear(3, 16, 8, dtype=dtype)
+    module = GroupedLinear.Config(num_groups=3, in_features=16, out_features=8, dtype=dtype).build()
     input = torch.randn(10, 16, dtype=dtype)
     offs = torch.tensor([2, 5, 10], dtype=torch.int32)
 
@@ -558,7 +558,7 @@ def test_grouped_forward_accepts_matching_out_dtype(dtype: torch.dtype) -> None:
 
 def test_grouped_forward_rejects_mismatched_out_dtype() -> None:
     """Test that a mismatched out_dtype is rejected."""
-    module = GroupedLinear(3, 16, 8, dtype=torch.float32)
+    module = GroupedLinear.Config(num_groups=3, in_features=16, out_features=8, dtype=torch.float32).build()
     input = torch.randn(10, 16)
     offs = torch.tensor([2, 5, 10], dtype=torch.int32)
 
@@ -568,7 +568,7 @@ def test_grouped_forward_rejects_mismatched_out_dtype() -> None:
 
 def test_grouped_forward_rejects_int64_offsets() -> None:
     """Test that int64 offsets are rejected."""
-    module = GroupedLinear(3, 16, 8)
+    module = GroupedLinear.Config(num_groups=3, in_features=16, out_features=8).build()
 
     with pytest.raises(RuntimeError, match="int32"):
         module(torch.randn(10, 16), offs=torch.tensor([2, 5, 10], dtype=torch.int64))
@@ -576,7 +576,7 @@ def test_grouped_forward_rejects_int64_offsets() -> None:
 
 def test_grouped_forward_rejects_wrong_offs_length() -> None:
     """Test that offsets must have one entry per group."""
-    module = GroupedLinear(3, 16, 8)
+    module = GroupedLinear.Config(num_groups=3, in_features=16, out_features=8).build()
 
     with pytest.raises(RuntimeError, match="batch sizes"):
         module(torch.randn(10, 16), offs=torch.tensor([5, 10], dtype=torch.int32))
@@ -584,7 +584,7 @@ def test_grouped_forward_rejects_wrong_offs_length() -> None:
 
 def test_grouped_forward_rejects_2d_input_without_offs() -> None:
     """Test that 2D input requires offsets."""
-    module = GroupedLinear(3, 16, 8)
+    module = GroupedLinear.Config(num_groups=3, in_features=16, out_features=8).build()
 
     with pytest.raises(RuntimeError, match="provide offsets"):
         module(torch.randn(10, 16))
@@ -592,7 +592,7 @@ def test_grouped_forward_rejects_2d_input_without_offs() -> None:
 
 def test_grouped_forward_rejects_3d_input_with_offs() -> None:
     """Test that 3D input forbids offsets."""
-    module = GroupedLinear(3, 16, 8)
+    module = GroupedLinear.Config(num_groups=3, in_features=16, out_features=8).build()
 
     with pytest.raises(RuntimeError, match="no offset"):
         module(torch.randn(3, 4, 16), offs=torch.tensor([4, 8, 12], dtype=torch.int32))
@@ -600,7 +600,7 @@ def test_grouped_forward_rejects_3d_input_with_offs() -> None:
 
 def test_grouped_forward_rejects_wrong_input_width() -> None:
     """Test that the input's last dimension must equal in_features."""
-    module = GroupedLinear(3, 16, 8)
+    module = GroupedLinear.Config(num_groups=3, in_features=16, out_features=8).build()
 
     with pytest.raises(RuntimeError, match="contraction dimension"):
         module(torch.randn(10, 12), offs=torch.tensor([2, 5, 10], dtype=torch.int32))
@@ -609,7 +609,7 @@ def test_grouped_forward_rejects_wrong_input_width() -> None:
 @pytest.mark.parametrize("shape", [(16,), (1, 1, 10, 16)], ids=["1d", "4d"])
 def test_grouped_forward_rejects_invalid_rank(shape: tuple[int, ...]) -> None:
     """Test that input must be 2D or 3D."""
-    module = GroupedLinear(3, 16, 8)
+    module = GroupedLinear.Config(num_groups=3, in_features=16, out_features=8).build()
 
     with pytest.raises(RuntimeError, match="2 or 3d"):
         module(torch.randn(shape), offs=torch.tensor([2, 5, 10], dtype=torch.int32))
@@ -617,7 +617,7 @@ def test_grouped_forward_rejects_invalid_rank(shape: tuple[int, ...]) -> None:
 
 def test_grouped_forward_backward_computes_gradients_2d() -> None:
     """Test that 2D forward supports autograd for all parameters."""
-    module = GroupedLinear(3, 16, 8)
+    module = GroupedLinear.Config(num_groups=3, in_features=16, out_features=8).build()
     input = torch.randn(10, 16, requires_grad=True)
     offs = torch.tensor([2, 5, 10], dtype=torch.int32)
 
@@ -635,7 +635,7 @@ def test_grouped_forward_backward_computes_gradients_2d() -> None:
 
 def test_grouped_forward_backward_computes_gradients_3d() -> None:
     """Test that 3D forward supports autograd for all parameters."""
-    module = GroupedLinear(3, 16, 8)
+    module = GroupedLinear.Config(num_groups=3, in_features=16, out_features=8).build()
     input = torch.randn(3, 4, 16, requires_grad=True)
 
     output = module(input)
@@ -652,7 +652,7 @@ def test_grouped_forward_backward_computes_gradients_3d() -> None:
 
 def test_grouped_forward_backward_without_bias() -> None:
     """Test that autograd works when bias is disabled."""
-    module = GroupedLinear(3, 16, 8, bias=False)
+    module = GroupedLinear.Config(num_groups=3, in_features=16, out_features=8, bias=False).build()
     input = torch.randn(10, 16, requires_grad=True)
     offs = torch.tensor([2, 5, 10], dtype=torch.int32)
 
@@ -671,13 +671,13 @@ def test_grouped_forward_backward_without_bias() -> None:
 
 def test_grouped_extra_repr_reports_configuration() -> None:
     """Test that extra_repr reports the module configuration."""
-    module = GroupedLinear(2, 3, 4)
+    module = GroupedLinear.Config(num_groups=2, in_features=3, out_features=4).build()
 
     assert module.extra_repr() == "num_groups=2, in_features=3, out_features=4, bias=True"
 
 
 def test_grouped_extra_repr_reports_missing_bias() -> None:
     """Test that extra_repr reports bias=False."""
-    module = GroupedLinear(2, 3, 4, bias=False)
+    module = GroupedLinear.Config(num_groups=2, in_features=3, out_features=4, bias=False).build()
 
     assert module.extra_repr() == "num_groups=2, in_features=3, out_features=4, bias=False"

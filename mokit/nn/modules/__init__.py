@@ -3,6 +3,7 @@
 
 """Configurable neural network module classes."""
 
+from mokit.nn.modules.linear import BatchedLinear, GroupedLinear, Linear
 from mokit.nn.modules.module import Module
 
-__all__ = ["Module"]
+__all__ = ["BatchedLinear", "GroupedLinear", "Linear", "Module"]
