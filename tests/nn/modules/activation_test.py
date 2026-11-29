@@ -4,11 +4,12 @@
 """Tests for :mod:`mokit.nn.modules.activation`."""
 
 import dataclasses
+import warnings
 
 import pytest
 import torch
 
-from mokit.nn.modules.activation import PReLU, SiLU
+from mokit.nn.modules.activation import PReLU, SiLU, Softmax
 
 # ==============================================================================
 # SiLU
@@ -160,3 +161,96 @@ def test_prelu_parameter_receives_gradients() -> None:
     assert module.weight.grad is not None
     assert module.weight.grad.shape == module.weight.shape
     assert input.grad is not None
+
+
+# ==============================================================================
+# Softmax
+# ==============================================================================
+
+
+def test_softmax_binds_its_config() -> None:
+    """Test that the config is bound to Softmax."""
+    assert Softmax.Config._owner is Softmax
+
+
+def test_softmax_config_is_frozen_and_slotted() -> None:
+    """Test that the Softmax config is frozen and slotted."""
+    config = Softmax.Config(dim=-1)
+    attribute = "dim"
+
+    assert dataclasses.is_dataclass(Softmax.Config)
+    assert not hasattr(config, "__dict__")
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        setattr(config, attribute, 0)
+
+
+def test_softmax_default_dtype_is_none() -> None:
+    """Test that the Softmax config defaults to the input dtype."""
+    assert Softmax.Config(dim=-1).dtype is None
+
+
+def test_softmax_builds_a_softmax_module() -> None:
+    """Test that the config builds a Softmax module."""
+    module = Softmax.Config(dim=1, dtype=torch.float32).build()
+
+    assert isinstance(module, Softmax)
+    assert isinstance(module, torch.nn.Softmax)
+    assert module.dim == 1
+    assert module.dtype is torch.float32
+
+
+@pytest.mark.parametrize(
+    ("shape", "dim"),
+    [((3,), -1), ((2, 3), 0), ((2, 3), -1), ((2, 3, 4), 1)],
+    ids=["1d", "2d_dim0", "2d_last", "3d_dim1"],
+)
+def test_softmax_forward_matches_torch_functional(shape: tuple[int, ...], dim: int) -> None:
+    """Test that forward matches torch.nn.functional.softmax."""
+    module = Softmax.Config(dim=dim).build()
+    input = torch.randn(shape)
+
+    expected = torch.nn.functional.softmax(input, dim=dim)
+    torch.testing.assert_close(module(input), expected)
+
+
+def test_softmax_dtype_casts_the_input() -> None:
+    """Test that the configured dtype casts the input and output."""
+    module = Softmax.Config(dim=-1, dtype=torch.float32).build()
+    input = torch.randn(2, 3, dtype=torch.float64)
+
+    output = module(input)
+
+    assert output.dtype is torch.float32
+    expected = torch.nn.functional.softmax(input, dim=-1, dtype=torch.float32)
+    torch.testing.assert_close(output, expected)
+
+
+def test_softmax_default_dtype_preserves_the_input_dtype() -> None:
+    """Test that the input dtype is preserved when dtype is None."""
+    module = Softmax.Config(dim=-1).build()
+    input = torch.randn(2, 3, dtype=torch.float64)
+
+    assert module(input).dtype is torch.float64
+
+
+def test_softmax_forward_does_not_warn() -> None:
+    """Test that an explicit dimension avoids the implicit-dimension warning."""
+    module = Softmax.Config(dim=-1).build()
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        module(torch.randn(2, 3))
+
+    assert not caught
+
+
+@pytest.mark.parametrize(
+    ("dtype", "expected"),
+    [(None, "dim=-1, dtype=None"), (torch.float32, "dim=-1, dtype=torch.float32")],
+    ids=["default_dtype", "float32"],
+)
+def test_softmax_extra_repr(dtype: torch.dtype | None, expected: str) -> None:
+    """Test that the extra representation reports the configured values."""
+    module = Softmax.Config(dim=-1, dtype=dtype).build()
+
+    assert module.extra_repr() == expected
