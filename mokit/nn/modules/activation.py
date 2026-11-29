@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Self
 
 import torch
+import torch.nn.functional as F
 from torch.types import Device
 
 from mokit.core.configurable import Configurable
@@ -75,3 +76,63 @@ class PReLU(torch.nn.PReLU, Module):
             device=config.device,
             dtype=config.dtype,
         )
+
+
+class Softmax(torch.nn.Softmax, Module):
+    """
+    A configurable softmax activation.
+
+    It matches ``torch.nn.Softmax`` and additionally casts the input to the
+    configured ``dtype`` before the operation if ``self.dtype`` is set.
+
+    """
+
+    @dataclass(frozen=True, slots=True, kw_only=True)
+    class Config(Configurable.Config["Softmax"]):
+        """
+        The config of ``Softmax``.
+
+        Attributes:
+            dim: The dimension along which the softmax is computed.
+            dtype: The dtype of the input and output. Defaults to ``None``, which
+                keeps the input dtype.
+
+        """
+
+        dim: int
+        dtype: DType = None
+
+    def __init__(self: Self, config: Softmax.Config) -> None:
+        """
+        Initialize the softmax activation from its config.
+
+        Args:
+            config: The config of ``Softmax``.
+
+        """
+        super().__init__(config.dim)
+        self.dtype = config.dtype
+
+    def forward(self: Self, input: torch.Tensor) -> torch.Tensor:
+        """
+        Apply a softmax over the configured dimension.
+
+        Args:
+            input: The input tensor.
+
+        Returns:
+            The softmax scores in the configured dtype, or in the input dtype
+            when the configured dtype is ``None``.
+
+        """
+        return F.softmax(input, dim=self.dim, dtype=self.dtype)
+
+    def extra_repr(self: Self) -> str:
+        """
+        Return the extra representation of the module.
+
+        Returns:
+            A string describing the module configuration.
+
+        """
+        return f"dim={self.dim}, dtype={self.dtype}"
