@@ -6,6 +6,8 @@
 from collections.abc import Callable, Hashable, Iterable, Iterator, Sequence
 from typing import Any, Literal, cast, overload
 
+import torch
+
 
 def _group_keys_by_value_id[KeyType, ValueType, IDType: Hashable](
     pairs: Iterable[tuple[KeyType, ValueType]],
@@ -242,4 +244,44 @@ def apply_fn_by_id[SrcType, SrcIDType: Hashable, DestType, DestIDType: Hashable,
     return cast(list[ResultType], output)
 
 
-__all__ = ["apply_fn", "apply_fn_by_id", "group_by_id"]
+def smallest_int_dtype_for(value: int, *, allow_uint8: bool = True) -> torch.dtype:
+    """
+    Return the narrowest supported integer dtype that can represent ``value``.
+
+    The supported dtypes are ``torch.int8``, ``torch.int16``, ``torch.int32``,
+    and ``torch.int64``, plus ``torch.uint8`` for nonnegative values when
+    ``allow_uint8`` is ``True``.
+
+    Args:
+        value: The integer value to represent.
+        allow_uint8: Whether nonnegative values that fit in ``torch.uint8`` may
+            use it. If ``False``, nonnegative values use the narrowest signed
+            dtype instead. Defaults to ``True``.
+
+    Returns:
+        The narrowest supported integer dtype whose range contains ``value``.
+
+    Raises:
+        TypeError: If ``value`` is not an ``int`` or is a ``bool``.
+        ValueError: If ``value`` is outside the range of ``torch.int64``.
+
+    """
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"value must be an int, got {type(value).__name__}.")
+
+    if allow_uint8 and 0 <= value < 2**8:
+        return torch.uint8
+
+    if -(2**7) <= value < 2**7:
+        return torch.int8
+    elif -(2**15) <= value < 2**15:
+        return torch.int16
+    elif -(2**31) <= value < 2**31:
+        return torch.int32
+    elif -(2**63) <= value < 2**63:
+        return torch.int64
+
+    raise ValueError(f"value must be in the range of torch.int64, got {value}.")
+
+
+__all__ = ["apply_fn", "apply_fn_by_id", "group_by_id", "smallest_int_dtype_for"]
