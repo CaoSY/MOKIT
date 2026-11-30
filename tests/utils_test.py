@@ -6,8 +6,9 @@
 from typing import Any
 
 import pytest
+import torch
 
-from mokit.utils import apply_fn, apply_fn_by_id, group_by_id
+from mokit.utils import apply_fn, apply_fn_by_id, group_by_id, smallest_int_dtype_for
 
 # ==============================================================================
 # apply_fn
@@ -516,3 +517,72 @@ def test_apply_fn_by_id_handles_empty_inputs() -> None:
     assert apply_fn_by_id([], transform) == []
     assert apply_fn_by_id([], transform, dest=[]) == []
     assert calls == []
+
+
+# ==============================================================================
+# smallest_int_dtype_for
+# ==============================================================================
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        pytest.param(0, torch.uint8, id="zero"),
+        pytest.param(255, torch.uint8, id="uint8_max"),
+        pytest.param(-1, torch.int8, id="negative_one"),
+        pytest.param(-128, torch.int8, id="int8_min"),
+        pytest.param(-129, torch.int16, id="int16_negative"),
+        pytest.param(-(2**15), torch.int16, id="int16_min"),
+        pytest.param(256, torch.int16, id="int16_positive"),
+        pytest.param(2**15 - 1, torch.int16, id="int16_max"),
+        pytest.param(-(2**15) - 1, torch.int32, id="int32_negative"),
+        pytest.param(-(2**31), torch.int32, id="int32_min"),
+        pytest.param(2**15, torch.int32, id="int32_positive"),
+        pytest.param(2**31 - 1, torch.int32, id="int32_max"),
+        pytest.param(-(2**31) - 1, torch.int64, id="int64_negative"),
+        pytest.param(-(2**63), torch.int64, id="int64_min"),
+        pytest.param(2**31, torch.int64, id="int64_positive"),
+        pytest.param(2**63 - 1, torch.int64, id="int64_max"),
+    ],
+)
+def test_smallest_int_dtype_for_boundaries(value: int, expected: torch.dtype) -> None:
+    """Test that each boundary value selects the expected dtype."""
+    assert smallest_int_dtype_for(value) is expected
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        pytest.param(0, torch.int8, id="zero"),
+        pytest.param(127, torch.int8, id="int8_max"),
+        pytest.param(128, torch.int16, id="int16_positive"),
+        pytest.param(255, torch.int16, id="uint8_max"),
+        pytest.param(256, torch.int16, id="int16_boundary"),
+        pytest.param(-1, torch.int8, id="negative_one"),
+    ],
+)
+def test_smallest_int_dtype_for_disallows_uint8_when_requested(value: int, expected: torch.dtype) -> None:
+    """Test that allow_uint8=False selects signed dtypes for nonnegative values."""
+    assert smallest_int_dtype_for(value, allow_uint8=False) is expected
+
+
+@pytest.mark.parametrize(
+    "value",
+    [True, False, 1.0, "1"],
+    ids=["true", "false", "float", "str"],
+)
+def test_smallest_int_dtype_for_rejects_non_int(value: Any) -> None:
+    """Test that bool and non-int values are rejected."""
+    with pytest.raises(TypeError, match="value must be an int"):
+        smallest_int_dtype_for(value)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [2**63, -(2**63) - 1],
+    ids=["too_large", "too_small"],
+)
+def test_smallest_int_dtype_for_rejects_values_outside_int64(value: int) -> None:
+    """Test that values outside the int64 range are rejected."""
+    with pytest.raises(ValueError, match=r"range of torch\.int64"):
+        smallest_int_dtype_for(value)

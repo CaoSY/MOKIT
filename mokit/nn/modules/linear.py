@@ -402,3 +402,21 @@ class GroupedLinear(Module):
             f"num_groups={self.num_groups}, in_features={self.in_features}, "
             f"out_features={self.out_features}, bias={self.bias is not None}"
         )
+
+
+class Identity(torch.nn.Identity, Module):
+    """A configurable version of ``torch.nn.Identity``."""
+
+    @dataclass(frozen=True, slots=True, kw_only=True)
+    class Config(Configurable.Config["Identity"]):
+        """The config of ``Identity``."""
+
+    def __init__(self: Self, config: Identity.Config) -> None:
+        """
+        Initialize the identity module from its config.
+
+        Args:
+            config: The config of ``Identity``.
+
+        """
+        super().__init__()
