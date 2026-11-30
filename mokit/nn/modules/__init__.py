@@ -12,7 +12,12 @@ from mokit.nn.modules.feed_forward import (
 )
 from mokit.nn.modules.linear import BatchedLinear, GroupedLinear, Identity, Linear
 from mokit.nn.modules.module import Module
-from mokit.nn.modules.token_routing import TopKGroupSelector, TopKTokenRouter
+from mokit.nn.modules.token_routing import (
+    LocalTokenDispatcher,
+    TokenDispatchState,
+    TopKGroupSelector,
+    TopKTokenRouter,
+)
 
 __all__ = [
     "BatchedLinear",
@@ -23,9 +28,11 @@ __all__ = [
     "GroupedLinear",
     "Identity",
     "Linear",
+    "LocalTokenDispatcher",
     "Module",
     "PReLU",
     "SiLU",
+    "TokenDispatchState",
     "TopKGroupSelector",
     "TopKTokenRouter",
 ]
