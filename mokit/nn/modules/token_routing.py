@@ -3,71 +3,47 @@
 
 """Token routing components."""
 
-from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from functools import partial
 from typing import ClassVar, Self, cast
 
 import torch
-import torch.nn.functional as F
 from torch.types import Device
 
 from mokit.core import MokitConfigBase
-from mokit.types import DType
+from mokit.core.configurable import Configurable
+from mokit.nn.modules.activation import Softmax
+from mokit.nn.modules.linear import Identity, Linear
+from mokit.nn.modules.module import Module
 
 
-class FP32SoftmaxScore(torch.nn.Module):
-    """A softmax score module that computes in float32."""
-
-    def forward(self: Self, input: torch.Tensor) -> torch.Tensor:
-        """
-        Apply a softmax over the last dimension in float32.
-
-        Args:
-            input: The input tensor.
-
-        Returns:
-            The softmax scores in float32.
-
-        """
-        return F.softmax(input, dim=-1, dtype=torch.float32)
-
-
-class TopKExpertSelector(torch.nn.Module):
+class TopKGroupSelector(Module):
     r"""
-    Select the top-k experts from a score matrix.
+    Select the top-k groups from a score matrix.
 
-    The selector operates on scores, not logits; scoring and normalization are
-    handled by the caller. When a selection bias is enabled, it is added only to
-    the scores used for selection. Returned scores are always gathered from the
-    unbiased ``scores``.
+    The groups may represent experts in a mixture-of-experts layer, but the
+    selector itself is role-agnostic. The selector operates on scores, not
+    logits; scoring and normalization are handled by the caller. When a
+    selection bias is enabled, it is added only to the scores used for
+    selection. Returned scores are always gathered from the unbiased ``scores``.
 
     Args:
-        top_k: Number of experts selected for each token.
-        num_experts: Number of experts in the score dimension.
-        bias: Whether to create a selection-only bias and an expert-count buffer.
-            The bias is applied here but is updated by an optimizer-step hook,
-            not by this module.
-        stable_tie: Whether to use a stable descending sort. If ``True``, the
-            indices are returned in descending selection-score order and ties
-            favor the lower expert index. If ``False``, ``torch.topk`` is used
-            with ``sorted=False``: selection is faster, but index order and tie
-            behavior are unspecified.
-        device: The device of the bias and expert-count buffers.
-        dtype: The dtype of the selection bias. Counts are always int64.
+        config: The config of ``TopKGroupSelector``.
 
     Shape:
-        - Input: ``scores`` of shape ``(*, num_experts)``.
+        - Input: ``scores`` of shape ``(*, num_groups)``.
         - Output: ``(topk_scores, topk_indices)``, both of shape
           ``(*, top_k)``.
 
     Attributes:
-        top_k: Number of experts selected for each token.
-        num_experts: Number of experts in the score dimension.
+        top_k: Number of groups selected for each token.
+        num_groups: Number of groups in the score dimension.
         stable_tie: Whether selection uses a stable descending sort.
-        bias: Selection-only bias buffer of shape ``(num_experts,)``, or
-            ``None`` when disabled.
-        expert_count: Non-persistent int64 count buffer of shape
-            ``(num_experts,)``, or ``None`` when disabled.
+        bias: Selection-only bias buffer of shape ``(num_groups,)`` and
+            dtype ``bias_dtype``, or ``None`` when disabled.
+        expert_count: Non-persistent count buffer of shape
+            ``(num_groups,)`` and dtype ``count_dtype``, or ``None`` when
+            disabled.
 
     Note:
         ``expert_count`` is accumulated during every forward with gradients
@@ -93,58 +69,77 @@ class TopKExpertSelector(torch.nn.Module):
 
     """
 
-    __constants__: ClassVar[list[str]] = ["top_k", "num_experts", "stable_tie"]
-
-    def __init__(
-        self: Self,
-        top_k: int,
-        num_experts: int,
-        bias: bool = False,
-        stable_tie: bool = True,
-        device: Device = None,
-        dtype: torch.dtype = torch.float32,
-    ) -> None:
+    @dataclass(frozen=True, slots=True, kw_only=True)
+    class Config(Configurable.Config["TopKGroupSelector"]):
         """
-        Initialize the top-k expert selector.
+        The config of ``TopKGroupSelector``.
 
-        Args:
-            top_k: Number of experts selected for each token.
-            num_experts: Number of experts in the score dimension.
-            bias: Whether to create a selection-only bias and an expert-count buffer.
-            stable_tie: Whether to use a stable sort.
-            device: The device of the bias and expert-count buffers.
-            dtype: The dtype of the selection bias.
+        Attributes:
+            top_k: Number of groups selected for each token.
+            num_groups: Number of groups in the score dimension.
+            stable_tie: Whether to use a stable descending sort. If ``True``, the
+                indices are returned in descending selection-score order and ties
+                favor the lower group index. If ``False``, ``torch.topk`` is used
+                with ``sorted=False``: selection is faster, but index order and tie
+                behavior are unspecified.
+            bias: Whether to create a selection-only bias and an expert-count
+                buffer. The bias is applied here but is updated by an
+                optimizer-step hook, not by this module.
+            bias_dtype: The dtype of the selection bias. Defaults to
+                ``torch.float32``.
+            count_dtype: The dtype of the expert-count buffer. Defaults to
+                ``torch.int64``.
+            device: The device of the bias and expert-count buffers. Defaults to
+                ``None``.
 
         Raises:
-            ValueError: If ``top_k`` is not between 1 and ``num_experts``.
+            ValueError: If ``top_k`` is not between 1 and ``num_groups``.
 
         """
-        if not (0 < top_k <= num_experts):
-            raise ValueError(f"top_k must be between 1 and num_experts ({num_experts}), got {top_k}")
 
+        top_k: int
+        num_groups: int
+        stable_tie: bool = True
+        bias: bool = False
+        bias_dtype: torch.dtype = torch.float32
+        count_dtype: torch.dtype = torch.int64
+        device: Device = None
+
+        def __post_init__(self: Self) -> None:
+            """Validate that ``top_k`` is between 1 and ``num_groups``."""
+            if not (0 < self.top_k <= self.num_groups):
+                raise ValueError(f"top_k must be between 1 and num_groups ({self.num_groups}), got {self.top_k}")
+
+    def __init__(self: Self, config: TopKGroupSelector.Config) -> None:
+        """
+        Initialize the top-k group selector from its config.
+
+        Args:
+            config: The config of ``TopKGroupSelector``.
+
+        """
         super().__init__()
-        factory_kwargs = {"device": device, "dtype": dtype}
-        self.top_k = top_k
-        self.num_experts = num_experts
-        if bias:
-            self.register_buffer("bias", torch.zeros(num_experts, **factory_kwargs))
+        self.top_k = config.top_k
+        self.num_groups = config.num_groups
+        if config.bias:
+            self.register_buffer("bias", torch.zeros(config.num_groups, device=config.device, dtype=config.bias_dtype))
             self.register_buffer(
                 "expert_count",
-                torch.zeros_like(cast(torch.Tensor, self.bias), dtype=torch.int64),
+                torch.zeros_like(cast(torch.Tensor, self.bias), dtype=config.count_dtype),
                 persistent=False,
             )
         else:
             self.register_buffer("bias", None)
             self.register_buffer("expert_count", None, persistent=False)
-        self.stable_tie = stable_tie
+        self.stable_tie = config.stable_tie
 
     def forward(self: Self, scores: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """
-        Select the top-k experts for each token.
+        Select the top-k groups for each token.
 
         When the instance attribute ``self.stable_tie`` is ``True`` and a
         selection bias is enabled, the indices follow descending biased-score
-        order, with ties favoring the lower expert index. The selected scores
+        order, with ties favoring the lower group index. The selected scores
         are gathered from the unbiased ``scores`` in that same index order, so
         they may not be descending by their own values. Without a bias,
         ``self.stable_tie=True`` returns scores in descending order.
@@ -155,7 +150,7 @@ class TopKExpertSelector(torch.nn.Module):
         is not guaranteed to be stable across invocations.
 
         Args:
-            scores: The score matrix of shape ``(*, num_experts)``.
+            scores: The score matrix of shape ``(*, num_groups)``.
 
         Returns:
             A tuple ``(topk_scores, topk_indices)``, both of shape
@@ -163,7 +158,7 @@ class TopKExpertSelector(torch.nn.Module):
 
         Side Effects:
             When ``self.expert_count`` is not ``None`` and gradients are
-            enabled, the selected expert counts are accumulated into that
+            enabled, the selected group counts are accumulated into that
             buffer in place. This side effect does not affect the returned
             tensors.
 
@@ -199,36 +194,23 @@ class TopKExpertSelector(torch.nn.Module):
 
         """
         return (
-            f"top_k={self.top_k}, num_experts={self.num_experts}, "
+            f"top_k={self.top_k}, num_groups={self.num_groups}, "
             f"bias={self.bias is not None}, stable_tie={self.stable_tie}"
         )
 
 
-class TopKTokenRouter(torch.nn.Module):
+class TopKTokenRouter(Module):
     r"""
     A token-choice top-k router.
 
     The router projects tokens through a gate, computes scores, selects the top-k
-    experts, normalizes the selected scores, and returns the ``topk_scores`` and
+    groups, normalizes the selected scores, and returns the ``topk_scores`` and
     ``topk_indices``. The default normalization is a no-op. ``topk_scores`` serve
     as the weighting scores for the combine stage. Scoring, selection, and
     normalization are separate modules.
 
     Args:
-        num_experts: Number of experts.
-        in_features: Size of each input sample.
-        top_k: Number of experts selected for each token.
-        bias: Whether the gate projection has a bias. Default: ``True``
-        score: The score module type or factory. It is applied to the gate
-            logits. Default: ``FP32SoftmaxScore``
-        selector: The selector module type or factory. It is constructed with
-            ``top_k``, ``num_experts``, and ``device``. Pass a factory or
-            ``functools.partial`` to enable selector options such as ``bias``
-            and ``stable_tie``. Default: ``TopKExpertSelector``
-        normalization: The normalization module type or factory. It is applied
-            to the selected top-k scores. Default: ``torch.nn.Identity``
-        device: The device of the parameters. Default: ``None``
-        dtype: The dtype of the gate parameters. Default: ``None``
+        config: The config of ``TopKTokenRouter``.
 
     Shape:
         - Input: :math:`(*, H_\text{in})`, where :math:`H_\text{in} =
@@ -237,79 +219,84 @@ class TopKTokenRouter(torch.nn.Module):
           :math:`(*, k)`, where :math:`k = \text{top\_k}`.
 
     Attributes:
-        num_experts: Number of experts.
-        in_features: Size of each input sample.
-        top_k: Number of experts selected for each token.
-        gate_proj: The projection from ``in_features`` to ``num_experts``.
+        num_groups: Number of groups, taken from the gate projection width.
+        top_k: Number of groups selected for each token.
+        gate_proj: The projection from the input width to ``num_groups``.
         score: The score module applied to the gate logits.
-        selector: The module that selects the top-k experts and returns their scores.
+        selector: The module that selects the top-k groups and returns their scores.
         normalization: The module applied to the selected scores.
 
     Note:
-        The selector is constructed with ``top_k``; the router also stores it
-        for introspection and representation. Score dtype, index order, and tie
-        handling depend on the configured score, selector, and normalization
-        modules; see :class:`TopKExpertSelector` for the default selection
-        semantics.
+        The gate projection's output width must equal the selector's
+        ``num_groups``. Score dtype, index order, and tie handling depend on
+        the configured score, selector, and normalization modules; see
+        :class:`TopKGroupSelector` for the default selection semantics.
 
         TODO: add auxiliary-loss support. The router currently discards the
         full score matrix and routing map needed for load balancing.
 
     """
 
-    __constants__: ClassVar[list[str]] = ["num_experts", "in_features", "top_k"]
-
-    def __init__(
-        self: Self,
-        num_experts: int,
-        in_features: int,
-        top_k: int,
-        bias: bool = True,
-        score: Callable[..., torch.nn.Module] = FP32SoftmaxScore,
-        selector: Callable[..., torch.nn.Module] = TopKExpertSelector,
-        normalization: Callable[..., torch.nn.Module] = torch.nn.Identity,
-        device: Device = None,
-        dtype: DType = None,
-    ) -> None:
+    @dataclass(frozen=True, slots=True, kw_only=True)
+    class Config(Configurable.Config["TopKTokenRouter"]):
         """
-        Initialize the top-k token router.
+        The config of ``TopKTokenRouter``.
 
-        Args:
-            num_experts: Number of experts.
-            in_features: Size of each input sample.
-            top_k: Number of experts selected for each token.
-            bias: Whether the gate projection has a bias. Default: ``True``
-            score: The score module type or factory. It is applied to the gate
-                logits. Default: ``FP32SoftmaxScore``
-            selector: The selector module type or factory. It is constructed with
-                ``top_k``, ``num_experts``, and ``device``. Pass a factory or
-                ``functools.partial`` to enable selector options such as
-                ``bias`` and ``stable_tie``. Default: ``TopKExpertSelector``
-            normalization: The normalization module type or factory. It is
-                applied to the selected top-k scores. Default: ``torch.nn.Identity``
-            device: The device of the parameters. Default: ``None``
-            dtype: The dtype of the gate parameters. Default: ``None``
+        Attributes:
+            gate_proj: The projection from the input width to ``num_groups``.
+            score: The score module applied to the gate logits. Defaults to
+                ``Softmax.Config(dim=-1, dtype=torch.float32)``.
+            selector: The top-k group selector. Its ``num_groups`` must equal
+                ``gate_proj.out_features``.
+            normalization: The normalization module applied to the selected
+                top-k scores. Defaults to ``Identity.Config``.
 
         Raises:
-            ValueError: If ``top_k`` is not between 1 and ``num_experts``.
+            ValueError: If ``gate_proj.out_features`` does not equal
+                ``selector.num_groups``.
 
         """
-        if not (0 < top_k <= num_experts):
-            raise ValueError(f"top_k must be between 1 and num_experts ({num_experts}), got {top_k}")
 
+        gate_proj: Linear.Config
+        score: Module.Config = field(default_factory=partial(Softmax.Config, dim=-1, dtype=torch.float32))
+        selector: TopKGroupSelector.Config
+        normalization: Module.Config = field(default_factory=Identity.Config)
+
+        def __post_init__(self: Self) -> None:
+            """Validate that the gate width equals the selector's group count."""
+            if self.gate_proj.out_features != self.selector.num_groups:
+                raise ValueError(
+                    f"gate_proj.out_features ({self.gate_proj.out_features}) must equal "
+                    f"selector.num_groups ({self.selector.num_groups})."
+                )
+
+    def __init__(self: Self, config: TopKTokenRouter.Config) -> None:
+        """
+        Initialize the top-k token router from its config.
+
+        Args:
+            config: The config of ``TopKTokenRouter``.
+
+        """
         super().__init__()
-        factory_kwargs = {"device": device, "dtype": dtype}
-        self.num_experts = num_experts
-        self.in_features = in_features
-        self.top_k = top_k
-        self.gate_proj = torch.nn.Linear(in_features, num_experts, bias=bias, **factory_kwargs)
-        self.score = score()
-        self.selector = selector(top_k, num_experts, device=device)
-        self.normalization = normalization()
+        self.gate_proj = config.gate_proj.build()
+        self.score = config.score.build()
+        self.selector = config.selector.build()
+        self.normalization = config.normalization.build()
+
+    @property
+    def num_groups(self: Self) -> int:
+        """Return the number of groups, taken from the gate projection width."""
+        return self.gate_proj.out_features
+
+    @property
+    def top_k(self: Self) -> int:
+        """Return the number of groups selected for each token."""
+        return self.selector.top_k
 
     def forward(self: Self, input: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """
-        Select the top-k experts for each token.
+        Select the top-k groups for each token.
 
         Args:
             input: The input tensor of shape ``(*, in_features)``.
@@ -335,7 +322,7 @@ class TopKTokenRouter(torch.nn.Module):
             A string describing the module configuration.
 
         """
-        return f"num_experts={self.num_experts}, in_features={self.in_features}, top_k={self.top_k}"
+        return f"num_groups={self.num_groups}, top_k={self.top_k}"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
