@@ -5,7 +5,7 @@
 
 from dataclasses import dataclass, field
 from functools import partial
-from typing import ClassVar, Self, cast
+from typing import Self, cast
 
 import torch
 from torch.types import Device
@@ -15,6 +15,7 @@ from mokit.core.configurable import Configurable
 from mokit.nn.modules.activation import Softmax
 from mokit.nn.modules.linear import Identity, Linear
 from mokit.nn.modules.module import Module
+from mokit.utils import smallest_int_dtype_for
 
 
 class TopKGroupSelector(Module):
@@ -344,7 +345,7 @@ class TokenDispatchState(MokitConfigBase):
     input_leading_dims: torch.Size
 
 
-class LocalTokenDispatcher(torch.nn.Module):
+class LocalTokenDispatcher(Module):
     """
     A local, dropless token dispatcher.
 
@@ -353,55 +354,68 @@ class LocalTokenDispatcher(torch.nn.Module):
     routing scores and sums them back to token order.
 
     Args:
-        num_experts: Number of experts.
-        stable_permutation: Whether ``dispatch`` uses a stable expert-major sort. ``None`` follows
-            ``torch.are_deterministic_algorithms_enabled()`` at construction time. Default: ``None``
+        config: The config of ``LocalTokenDispatcher``.
 
     Shape:
         - ``dispatch`` input: ``tokens`` of shape ``(*, H)``, with
           ``expert_scores`` and ``expert_indices`` of shape ``(*, k)``.
         - ``dispatch`` output: dispatched tokens of shape ``(N, H)`` and
-          offsets of shape ``(num_experts,)``, where ``N = M * k`` and
+          offsets of shape ``(num_groups,)``, where ``N = M * k`` and
           ``M = prod(*)`` is the number of input tokens.
         - ``combine`` input: expert outputs of shape ``(N, H_out)``.
         - ``combine`` output: ``(*, H_out)``, restoring the leading dimensions
           of ``tokens``.
 
     Attributes:
-        num_experts: Number of experts.
-        stable_permutation: Whether the expert-major permutation is stable.
+        num_groups: Number of groups.
+        stable_permutation: Whether the group-major permutation is stable.
 
     """
 
-    __constants__: ClassVar[list[str]] = ["num_experts", "stable_permutation", "_expert_indices_sort_dtype"]
-
-    def __init__(self: Self, num_experts: int, stable_permutation: bool | None = None) -> None:
+    @dataclass(frozen=True, slots=True, kw_only=True)
+    class Config(Configurable.Config["LocalTokenDispatcher"]):
         """
-        Initialize the local token dispatcher.
+        The config of ``LocalTokenDispatcher``.
+
+        Attributes:
+            num_groups: Number of groups. Must be positive.
+            stable_permutation: Whether ``dispatch`` uses a stable group-major
+                sort. ``None`` follows
+                ``torch.are_deterministic_algorithms_enabled()`` at construction
+                time. Defaults to ``None``.
+
+        Raises:
+            ValueError: If ``num_groups`` is not positive.
+
+        """
+
+        num_groups: int
+        stable_permutation: bool | None = None
+
+        def __post_init__(self: Self) -> None:
+            """Validate that ``num_groups`` is positive."""
+            if self.num_groups <= 0:
+                raise ValueError(f"num_groups must be positive, got {self.num_groups}.")
+
+    def __init__(self: Self, config: LocalTokenDispatcher.Config) -> None:
+        """
+        Initialize the local token dispatcher from its config.
 
         Args:
-            num_experts: Number of experts.
-            stable_permutation: Whether to use a stable expert-major sort.
-                ``None`` follows the global deterministic-algorithms setting at
-                construction time. Default: ``None``
+            config: The config of ``LocalTokenDispatcher``.
 
         """
         super().__init__()
-        self.num_experts = num_experts
+        self.num_groups = config.num_groups
         self.stable_permutation = (
-            torch.are_deterministic_algorithms_enabled() if stable_permutation is None else stable_permutation
+            torch.are_deterministic_algorithms_enabled()
+            if config.stable_permutation is None
+            else config.stable_permutation
         )
-        # Use the narrowest dtype that can represent expert IDs
-        # [0, num_experts) as the argsort key for performance. The original
-        # int64 expert_indices is still needed for the offset histogram.
-        if num_experts <= 2**8:
-            self._expert_indices_sort_dtype = torch.uint8
-        elif num_experts <= 2**15:
-            self._expert_indices_sort_dtype = torch.int16
-        elif num_experts <= 2**31:
-            self._expert_indices_sort_dtype = torch.int32
-        else:
-            self._expert_indices_sort_dtype = torch.int64
+        # Group IDs are in [0, num_groups), so the largest ID is num_groups - 1.
+        # Use the narrowest dtype that can represent it as the argsort key. The
+        # original int64 expert_indices is still needed for the offset histogram.
+        self._expert_indices_sort_dtype = smallest_int_dtype_for(config.num_groups - 1)
 
     def forward(self: Self) -> None:
         """
@@ -434,11 +448,11 @@ class LocalTokenDispatcher(torch.nn.Module):
 
         Returns:
             A tuple ``(dispatched_tokens, offs, state)``.
-            ``dispatched_tokens`` has shape ``(N, H)`` and is ordered by expert,
+            ``dispatched_tokens`` has shape ``(N, H)`` and is ordered by group,
             where ``N`` is the number of routed rows. ``offs`` is an int32
-            cumulative end offset per expert, shape ``(num_experts,)``.
-            Expert 0 owns the half-open rows ``[0, offs[0])``; expert
-            ``e > 0`` owns ``[offs[e - 1], offs[e])``. The final entry is
+            cumulative end offset per group, shape ``(num_groups,)``.
+            Group 0 owns the half-open rows ``[0, offs[0])``; group
+            ``g > 0`` owns ``[offs[g - 1], offs[g])``. The final entry is
             ``N``. This is the end-offset layout expected by
             :func:`torch.nn.functional.grouped_mm`. ``state`` is the
             :class:`TokenDispatchState` consumed by :meth:`combine`.
@@ -464,9 +478,9 @@ class LocalTokenDispatcher(torch.nn.Module):
         # permute an (N, H_out) tensor.
         permuted_expert_scores = expert_scores[perm_indices]
 
-        # Fixed-bin histc computes expert counts without a host sync;
+        # Fixed-bin histc computes group counts without a host sync;
         # cumsum(dtype=int32) matches the end-offset contract above.
-        offs = torch.histc(expert_indices, self.num_experts, 0, self.num_experts).cumsum(0, dtype=torch.int32)
+        offs = torch.histc(expert_indices, self.num_groups, 0, self.num_groups).cumsum(0, dtype=torch.int32)
 
         token_dispatch_state = TokenDispatchState(
             expert_scores=permuted_expert_scores,
@@ -518,4 +532,4 @@ class LocalTokenDispatcher(torch.nn.Module):
             A string describing the module configuration.
 
         """
-        return f"num_experts={self.num_experts}, stable_permutation={self.stable_permutation}"
+        return f"num_groups={self.num_groups}, stable_permutation={self.stable_permutation}"

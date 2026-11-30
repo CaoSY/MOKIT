@@ -592,25 +592,41 @@ def test_token_dispatch_state_is_frozen_and_slotted() -> None:
 # ==============================================================================
 
 
+def test_local_token_dispatcher_binds_its_config() -> None:
+    """Test that the config is bound to LocalTokenDispatcher."""
+    assert LocalTokenDispatcher.Config._owner is LocalTokenDispatcher
+
+
 # ------------------------------------------------------------------------------
 # __init__
 # ------------------------------------------------------------------------------
 
 
+def _build_dispatcher(
+    num_groups: int = 4,
+    *,
+    stable_permutation: bool | None = None,
+) -> LocalTokenDispatcher:
+    """Build a local token dispatcher from its config."""
+    return LocalTokenDispatcher.Config(
+        num_groups=num_groups,
+        stable_permutation=stable_permutation,
+    ).build()
+
+
 def test_local_token_dispatcher_init_stores_configuration() -> None:
     """Test that __init__ stores the configuration and the current determinism flag."""
     stable_permutation = torch.are_deterministic_algorithms_enabled()
-    dispatcher = LocalTokenDispatcher(4)
+    dispatcher = _build_dispatcher(stable_permutation=None)
 
-    assert dispatcher.num_experts == 4
+    assert dispatcher.num_groups == 4
     assert dispatcher.stable_permutation is stable_permutation
-    assert dispatcher.__constants__ == ["num_experts", "stable_permutation", "_expert_indices_sort_dtype"]
 
 
 @pytest.mark.parametrize("stable_permutation", [True, False], ids=["stable", "unstable"])
 def test_local_token_dispatcher_init_respects_stable_permutation(stable_permutation: bool) -> None:
     """Test that an explicit stable_permutation is stored unchanged."""
-    dispatcher = LocalTokenDispatcher(4, stable_permutation=stable_permutation)
+    dispatcher = _build_dispatcher(stable_permutation=stable_permutation)
 
     assert dispatcher.stable_permutation is stable_permutation
 
@@ -620,15 +636,22 @@ def test_local_token_dispatcher_init_follows_deterministic_algorithms() -> None:
     previous = torch.are_deterministic_algorithms_enabled()
     torch.use_deterministic_algorithms(True)
     try:
-        dispatcher = LocalTokenDispatcher(4)
+        dispatcher = _build_dispatcher(stable_permutation=None)
     finally:
         torch.use_deterministic_algorithms(previous)
 
     assert dispatcher.stable_permutation is True
 
 
+@pytest.mark.parametrize("num_groups", [0, -1], ids=["zero", "negative"])
+def test_local_token_dispatcher_rejects_invalid_num_groups(num_groups: int) -> None:
+    """Test that num_groups must be positive."""
+    with pytest.raises(ValueError, match="num_groups must be positive"):
+        LocalTokenDispatcher.Config(num_groups=num_groups)
+
+
 @pytest.mark.parametrize(
-    ("num_experts", "expected_dtype"),
+    ("num_groups", "expected_dtype"),
     [
         pytest.param(2**8, torch.uint8, id="uint8_max"),
         pytest.param(2**8 + 1, torch.int16, id="int16_min"),
@@ -638,9 +661,9 @@ def test_local_token_dispatcher_init_follows_deterministic_algorithms() -> None:
         pytest.param(2**31 + 1, torch.int64, id="int64"),
     ],
 )
-def test_local_token_dispatcher_init_selects_sort_dtype(num_experts: int, expected_dtype: torch.dtype) -> None:
-    """Test that the argsort key uses the narrowest dtype that fits expert IDs."""
-    dispatcher = LocalTokenDispatcher(num_experts)
+def test_local_token_dispatcher_init_selects_sort_dtype(num_groups: int, expected_dtype: torch.dtype) -> None:
+    """Test that the argsort key uses the narrowest dtype that fits group IDs."""
+    dispatcher = _build_dispatcher(num_groups)
 
     assert dispatcher._expert_indices_sort_dtype is expected_dtype
 
@@ -652,7 +675,7 @@ def test_local_token_dispatcher_init_selects_sort_dtype(num_experts: int, expect
 
 def test_local_token_dispatcher_forward_is_disabled() -> None:
     """Test that forward cannot be used instead of dispatch and combine."""
-    dispatcher = LocalTokenDispatcher(4)
+    dispatcher = _build_dispatcher()
 
     with pytest.raises(NotImplementedError, match=r"dispatch\(\) and combine\(\)"):
         dispatcher()
@@ -684,14 +707,14 @@ def _dispatch_reference(
     tokens: torch.Tensor,
     expert_scores: torch.Tensor,
     expert_indices: torch.Tensor,
-    num_experts: int,
+    num_groups: int,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Compute the expected dispatch outputs with a stable Python sort."""
     top_k = expert_indices.size(-1)
     flat_indices = expert_indices.reshape(-1).tolist()
     perm = sorted(range(len(flat_indices)), key=flat_indices.__getitem__)
     perm_tensor = torch.tensor(perm, dtype=torch.int64, device=tokens.device)
-    counts = torch.bincount(expert_indices.reshape(-1), minlength=num_experts)
+    counts = torch.bincount(expert_indices.reshape(-1), minlength=num_groups)
     offs = counts.cumsum(0).to(torch.int32)
     token_indices = (perm_tensor // top_k).to(torch.int32)
     dispatched = tokens.reshape(-1, tokens.size(-1)).index_select(0, token_indices)
@@ -705,8 +728,8 @@ def test_local_token_dispatcher_dispatch_matches_reference(
     leading_shape: tuple[int, ...],
     device: torch.device,
 ) -> None:
-    """Test that dispatch matches a stable expert-major reference."""
-    dispatcher = LocalTokenDispatcher(4, stable_permutation=True)
+    """Test that dispatch matches a stable group-major reference."""
+    dispatcher = _build_dispatcher(stable_permutation=True)
     tokens, expert_scores, expert_indices = _dispatch_inputs(device, leading_shape)
 
     dispatched, offs, state = dispatcher.dispatch(tokens, expert_scores, expert_indices)
@@ -715,7 +738,7 @@ def test_local_token_dispatcher_dispatch_matches_reference(
         tokens,
         expert_scores,
         expert_indices,
-        dispatcher.num_experts,
+        dispatcher.num_groups,
     )
     assert torch.equal(dispatched, expected_tokens)
     assert torch.equal(offs, expected_offs)
@@ -727,7 +750,7 @@ def test_local_token_dispatcher_dispatch_matches_reference(
 @pytest.mark.requires_accelerator
 def test_local_token_dispatcher_dispatch_returns_int32_offsets_and_state(device: torch.device) -> None:
     """Test that dispatch returns int32 offsets and a usable state."""
-    dispatcher = LocalTokenDispatcher(4, stable_permutation=True)
+    dispatcher = _build_dispatcher(stable_permutation=True)
     tokens, expert_scores, expert_indices = _dispatch_inputs(device, (4,))
 
     dispatched, offs, state = dispatcher.dispatch(tokens, expert_scores, expert_indices)
@@ -747,7 +770,7 @@ def test_local_token_dispatcher_dispatch_returns_int32_offsets_and_state(device:
 @pytest.mark.requires_accelerator
 def test_local_token_dispatcher_dispatch_handles_empty_tokens(device: torch.device) -> None:
     """Test that an empty token tensor produces empty rows and zero offsets."""
-    dispatcher = LocalTokenDispatcher(4, stable_permutation=True)
+    dispatcher = _build_dispatcher(stable_permutation=True)
     tokens = torch.empty(0, 3, device=device)
     expert_scores = torch.empty(0, 2, device=device)
     expert_indices = torch.empty(0, 2, dtype=torch.int64, device=device)
@@ -765,7 +788,7 @@ def test_local_token_dispatcher_dispatch_handles_empty_tokens(device: torch.devi
 @pytest.mark.requires_accelerator
 def test_local_token_dispatcher_dispatch_supports_top_k_one(device: torch.device) -> None:
     """Test that top_k=1 groups every token exactly once."""
-    dispatcher = LocalTokenDispatcher(4, stable_permutation=True)
+    dispatcher = _build_dispatcher(stable_permutation=True)
     tokens = torch.arange(4, dtype=torch.float32, device=device).unsqueeze(1)
     expert_scores = torch.tensor([0.1, 0.2, 0.3, 0.4], device=device)
     expert_indices = torch.tensor([[0], [2], [1], [3]], dtype=torch.int64, device=device)
@@ -780,7 +803,7 @@ def test_local_token_dispatcher_dispatch_supports_top_k_one(device: torch.device
 @pytest.mark.requires_accelerator
 def test_local_token_dispatcher_dispatch_unstable_groups_tokens(device: torch.device) -> None:
     """Test that an unstable permutation still groups tokens by expert."""
-    dispatcher = LocalTokenDispatcher(4, stable_permutation=False)
+    dispatcher = _build_dispatcher(stable_permutation=False)
     tokens, expert_scores, expert_indices = _dispatch_inputs(device, (4,))
 
     dispatched, offs, state = dispatcher.dispatch(tokens, expert_scores, expert_indices)
@@ -799,16 +822,16 @@ def test_local_token_dispatcher_dispatch_unstable_groups_tokens(device: torch.de
 
 
 @pytest.mark.requires_accelerator
-@pytest.mark.parametrize("num_experts", [256, 257], ids=["uint8", "int16"])
+@pytest.mark.parametrize("num_groups", [256, 257], ids=["uint8", "int16"])
 def test_local_token_dispatcher_dispatch_supports_sort_dtype_boundary(
-    num_experts: int,
+    num_groups: int,
     device: torch.device,
 ) -> None:
-    """Test that dispatch handles the largest expert ID at each key-dtype boundary."""
-    dispatcher = LocalTokenDispatcher(num_experts, stable_permutation=True)
+    """Test that dispatch handles the largest group ID at each key-dtype boundary."""
+    dispatcher = _build_dispatcher(num_groups, stable_permutation=True)
     tokens = torch.arange(3, dtype=torch.float32, device=device).unsqueeze(1)
     expert_scores = torch.tensor([0.1, 0.2, 0.3], device=device)
-    expert_indices = torch.tensor([[0], [num_experts - 1], [num_experts - 1]], dtype=torch.int64, device=device)
+    expert_indices = torch.tensor([[0], [num_groups - 1], [num_groups - 1]], dtype=torch.int64, device=device)
 
     dispatched, offs, state = dispatcher.dispatch(tokens, expert_scores, expert_indices)
 
@@ -846,7 +869,7 @@ def test_local_token_dispatcher_combine_matches_reference(
     device: torch.device,
 ) -> None:
     """Test that combine weights and sums expert outputs in token order."""
-    dispatcher = LocalTokenDispatcher(4, stable_permutation=True)
+    dispatcher = _build_dispatcher(stable_permutation=True)
     token_indices = torch.tensor([0, 2, 1, 3, 0, 2, 3, 1], dtype=torch.int32, device=device)
     expert_scores = torch.rand(token_indices.numel(), device=device)
     expert_tokens = torch.randn(token_indices.numel(), 3, device=device)
@@ -865,7 +888,7 @@ def test_local_token_dispatcher_combine_matches_reference(
 
 def test_local_token_dispatcher_combine_sums_multiple_routes(device: torch.device) -> None:
     """Test that routes for the same token are summed after weighting."""
-    dispatcher = LocalTokenDispatcher(1, stable_permutation=True)
+    dispatcher = _build_dispatcher(1, stable_permutation=True)
     state = TokenDispatchState(
         expert_scores=torch.tensor([0.5, 0.25], device=device),
         token_indices=torch.tensor([0, 0], dtype=torch.int32, device=device),
@@ -880,7 +903,7 @@ def test_local_token_dispatcher_combine_sums_multiple_routes(device: torch.devic
 
 def test_local_token_dispatcher_combine_preserves_expert_output_dtype(device: torch.device) -> None:
     """Test that the output dtype follows the expert outputs, not the scores."""
-    dispatcher = LocalTokenDispatcher(2, stable_permutation=True)
+    dispatcher = _build_dispatcher(2, stable_permutation=True)
     token_indices = torch.tensor([0, 1, 0, 1], dtype=torch.int32, device=device)
     expert_scores = torch.tensor([0.5, 0.25, 0.125, 0.75], dtype=torch.float32, device=device)
     expert_tokens = torch.tensor([[1.0], [2.0], [3.0], [4.0]], dtype=torch.bfloat16, device=device)
@@ -899,7 +922,7 @@ def test_local_token_dispatcher_combine_preserves_expert_output_dtype(device: to
 
 def test_local_token_dispatcher_combine_handles_empty_tokens(device: torch.device) -> None:
     """Test that combine returns an empty reduction for an empty state."""
-    dispatcher = LocalTokenDispatcher(4, stable_permutation=True)
+    dispatcher = _build_dispatcher(stable_permutation=True)
     state = TokenDispatchState(
         expert_scores=torch.empty(0, device=device),
         token_indices=torch.empty(0, dtype=torch.int32, device=device),
@@ -921,7 +944,7 @@ def test_local_token_dispatcher_combine_handles_empty_tokens(device: torch.devic
 @pytest.mark.requires_accelerator
 def test_local_token_dispatcher_round_trip_matches_weighted_sum(device: torch.device) -> None:
     """Test that combining dispatched expert outputs reproduces the weighted sum."""
-    dispatcher = LocalTokenDispatcher(4, stable_permutation=True)
+    dispatcher = _build_dispatcher(stable_permutation=True)
     tokens, expert_scores, expert_indices = _dispatch_inputs(device, (4,))
     dispatched, _, state = dispatcher.dispatch(tokens, expert_scores, expert_indices)
     expert_outputs = torch.randn(dispatched.size(0), 2, device=device)
@@ -942,6 +965,6 @@ def test_local_token_dispatcher_round_trip_matches_weighted_sum(device: torch.de
 
 def test_local_token_dispatcher_extra_repr_reports_configuration() -> None:
     """Test that extra_repr reports the dispatcher configuration."""
-    dispatcher = LocalTokenDispatcher(4, stable_permutation=False)
+    dispatcher = _build_dispatcher(stable_permutation=False)
 
-    assert dispatcher.extra_repr() == "num_experts=4, stable_permutation=False"
+    assert dispatcher.extra_repr() == "num_groups=4, stable_permutation=False"
