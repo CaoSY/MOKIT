@@ -13,7 +13,7 @@ from mokit.core.configurable import Configurable
 from mokit.nn.modules.activation import SiLU
 from mokit.nn.modules.linear import GroupedLinear, Linear
 from mokit.nn.modules.module import Module
-from mokit.nn.modules.token_routing import TokenDispatcherBase
+from mokit.nn.modules.token_routing import TokenDispatcherBase, TopKTokenRouter
 
 
 class FeedForwardBase(Module):
@@ -627,3 +627,75 @@ class DispatchedFeedForward(Module):
         output_tokens = self.feed_forward(dispatched_tokens, offs=offs)
         combined_tokens = self.dispatcher.combine(output_tokens, dispatch_state)
         return combined_tokens
+
+
+class RoutedFeedForward(Module):
+    """
+    A routed feed-forward network.
+
+    The router selects the top-k groups for each token, and the dispatched
+    feed-forward network transforms the routed tokens and combines the group
+    outputs back into token order.
+
+    Args:
+        config: The config of ``RoutedFeedForward``.
+
+    Attributes:
+        router: The top-k token router.
+        dispatched_feed_forward: The dispatched feed-forward network.
+
+    """
+
+    @dataclass(frozen=True, slots=True, kw_only=True)
+    class Config(Configurable.Config["RoutedFeedForward"]):
+        """
+        The config of ``RoutedFeedForward``.
+
+        Attributes:
+            router: The top-k token router config.
+            dispatched_feed_forward: The dispatched feed-forward config. Its
+                dispatcher's ``num_groups`` must equal ``router.num_groups``.
+
+        Raises:
+            ValueError: If ``router.num_groups`` does not equal
+                ``dispatched_feed_forward.dispatcher.num_groups``.
+
+        """
+
+        router: TopKTokenRouter.Config
+        dispatched_feed_forward: DispatchedFeedForward.Config
+
+        def __post_init__(self: Self) -> None:
+            """Validate that the router and dispatched feed-forward group counts agree."""
+            if self.router.num_groups != self.dispatched_feed_forward.dispatcher.num_groups:
+                raise ValueError(
+                    f"router.num_groups ({self.router.num_groups}) must equal "
+                    f"dispatched_feed_forward.dispatcher.num_groups "
+                    f"({self.dispatched_feed_forward.dispatcher.num_groups})."
+                )
+
+    def __init__(self: Self, config: RoutedFeedForward.Config) -> None:
+        """
+        Initialize the routed feed-forward network from its config.
+
+        Args:
+            config: The config of ``RoutedFeedForward``.
+
+        """
+        super().__init__()
+        self.router = config.router.build()
+        self.dispatched_feed_forward = config.dispatched_feed_forward.build()
+
+    def forward(self: Self, input: torch.Tensor) -> torch.Tensor:
+        """
+        Route each token, then transform and combine its selected groups.
+
+        Args:
+            input: The input tensor of shape ``(*, in_features)``.
+
+        Returns:
+            The output tensor of shape ``(*, out_features)``.
+
+        """
+        group_scores, group_indices = self.router(input)
+        return self.dispatched_feed_forward(input, group_scores, group_indices)
