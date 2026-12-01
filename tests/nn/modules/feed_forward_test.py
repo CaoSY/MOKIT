@@ -15,9 +15,12 @@ from mokit.nn.modules.activation import PReLU, SiLU
 from mokit.nn.modules.feed_forward import (
     DispatchedFeedForward,
     FeedForward,
+    FeedForwardBase,
     GatedFeedForward,
     GatedGroupedFeedForward,
     GroupedFeedForward,
+    GroupedFeedForwardBase,
+    MixtureOfFeedForwards,
     RoutedFeedForward,
 )
 from mokit.nn.modules.linear import GroupedLinear, Linear
@@ -1548,15 +1551,15 @@ def test_gated_grouped_feed_forward_forward_backward_reaches_activation_paramete
 # ==============================================================================
 
 
-def _build_dispatched_feed_forward(
+def _build_dispatched_feed_forward_config(
     num_groups: int = 3,
     in_features: int = 8,
     hidden_features: int = 16,
     out_features: int = 4,
     *,
     device: torch.device | None = None,
-) -> DispatchedFeedForward:
-    """Build a dispatched feed-forward network from its config."""
+) -> DispatchedFeedForward.Config:
+    """Build a dispatched feed-forward config."""
     return DispatchedFeedForward.Config(
         dispatcher=LocalTokenDispatcher.Config(num_groups=num_groups, stable_permutation=True),
         feed_forward=GatedGroupedFeedForward.Config(
@@ -1573,6 +1576,24 @@ def _build_dispatched_feed_forward(
                 device=device,
             ),
         ),
+    )
+
+
+def _build_dispatched_feed_forward(
+    num_groups: int = 3,
+    in_features: int = 8,
+    hidden_features: int = 16,
+    out_features: int = 4,
+    *,
+    device: torch.device | None = None,
+) -> DispatchedFeedForward:
+    """Build a dispatched feed-forward network from its config."""
+    return _build_dispatched_feed_forward_config(
+        num_groups,
+        in_features,
+        hidden_features,
+        out_features,
+        device=device,
     ).build()
 
 
@@ -1641,7 +1662,7 @@ def test_dispatched_feed_forward_forward_backward_reaches_inputs(device: torch.d
 # ==============================================================================
 
 
-def _build_routed_feed_forward(
+def _build_routed_feed_forward_config(
     num_groups: int = 3,
     in_features: int = 8,
     hidden_features: int = 16,
@@ -1649,8 +1670,8 @@ def _build_routed_feed_forward(
     *,
     device: torch.device | None = None,
     router_num_groups: int | None = None,
-) -> RoutedFeedForward:
-    """Build a routed feed-forward network from its config."""
+) -> RoutedFeedForward.Config:
+    """Build a routed feed-forward config."""
     router_groups = num_groups if router_num_groups is None else router_num_groups
     return RoutedFeedForward.Config(
         router=TopKTokenRouter.Config(
@@ -1661,23 +1682,33 @@ def _build_routed_feed_forward(
             ),
             selector=TopKGroupSelector.Config(top_k=2, num_groups=router_groups),
         ),
-        dispatched_feed_forward=DispatchedFeedForward.Config(
-            dispatcher=LocalTokenDispatcher.Config(num_groups=num_groups, stable_permutation=True),
-            feed_forward=GatedGroupedFeedForward.Config(
-                gate_up_proj=GroupedLinear.Config(
-                    num_groups=num_groups,
-                    in_features=in_features,
-                    out_features=2 * hidden_features,
-                    device=device,
-                ),
-                down_proj=GroupedLinear.Config(
-                    num_groups=num_groups,
-                    in_features=hidden_features,
-                    out_features=out_features,
-                    device=device,
-                ),
-            ),
+        dispatched_feed_forward=_build_dispatched_feed_forward_config(
+            num_groups,
+            in_features,
+            hidden_features,
+            out_features,
+            device=device,
         ),
+    )
+
+
+def _build_routed_feed_forward(
+    num_groups: int = 3,
+    in_features: int = 8,
+    hidden_features: int = 16,
+    out_features: int = 4,
+    *,
+    device: torch.device | None = None,
+    router_num_groups: int | None = None,
+) -> RoutedFeedForward:
+    """Build a routed feed-forward network from its config."""
+    return _build_routed_feed_forward_config(
+        num_groups,
+        in_features,
+        hidden_features,
+        out_features,
+        device=device,
+        router_num_groups=router_num_groups,
     ).build()
 
 
@@ -1729,3 +1760,191 @@ def test_routed_feed_forward_forward_backward_reaches_parameters(device: torch.d
     assert module.router.gate_proj.weight.grad is not None
     assert module.dispatched_feed_forward.feed_forward.gate_up_proj.weight.grad is not None
     assert module.dispatched_feed_forward.feed_forward.down_proj.weight.grad is not None
+
+
+# ==============================================================================
+# MixtureOfFeedForwards
+# ==============================================================================
+
+
+def _build_mixture_of_feed_forwards_config(
+    *,
+    with_shared: bool = True,
+    shared_in_features: int = 8,
+    shared_out_features: int = 4,
+    device: torch.device | None = None,
+) -> MixtureOfFeedForwards.Config:
+    """Build a mixture-of-feed-forwards config."""
+    shared_feed_forward = None
+    if with_shared:
+        shared_feed_forward = FeedForward.Config(
+            up_proj=Linear.Config(
+                in_features=shared_in_features,
+                out_features=16,
+                device=device,
+            ),
+            down_proj=Linear.Config(
+                in_features=16,
+                out_features=shared_out_features,
+                device=device,
+            ),
+        )
+
+    return MixtureOfFeedForwards.Config(
+        routed_feed_forward=_build_routed_feed_forward_config(device=device),
+        shared_feed_forward=shared_feed_forward,
+    )
+
+
+def _build_mixture_of_feed_forwards(
+    *,
+    with_shared: bool = True,
+    shared_in_features: int = 8,
+    shared_out_features: int = 4,
+    device: torch.device | None = None,
+) -> MixtureOfFeedForwards:
+    """Build a mixture of feed-forward networks from its config."""
+    return _build_mixture_of_feed_forwards_config(
+        with_shared=with_shared,
+        shared_in_features=shared_in_features,
+        shared_out_features=shared_out_features,
+        device=device,
+    ).build()
+
+
+def test_mixture_of_feed_forwards_binds_its_config() -> None:
+    """Test that the config is bound to MixtureOfFeedForwards."""
+    assert MixtureOfFeedForwards.Config._owner is MixtureOfFeedForwards
+
+
+@pytest.mark.parametrize(
+    ("shared_in_features", "shared_out_features", "match"),
+    [
+        pytest.param(7, 4, "in_features", id="input"),
+        pytest.param(8, 5, "out_features", id="output"),
+    ],
+)
+def test_mixture_of_feed_forwards_config_rejects_mismatched_shared_shape(
+    shared_in_features: int,
+    shared_out_features: int,
+    match: str,
+) -> None:
+    """Test that the shared feed-forward must match the routed input and output widths."""
+    with pytest.raises(ValueError, match=match):
+        _build_mixture_of_feed_forwards_config(
+            shared_in_features=shared_in_features,
+            shared_out_features=shared_out_features,
+        )
+
+
+def test_mixture_of_feed_forwards_init_builds_modules() -> None:
+    """Test that __init__ builds the routed and optional shared networks."""
+    module = _build_mixture_of_feed_forwards()
+    assert isinstance(module.routed_feed_forward, RoutedFeedForward)
+    assert isinstance(module.shared_feed_forward, FeedForward)
+
+    no_shared = _build_mixture_of_feed_forwards(with_shared=False)
+    assert isinstance(no_shared.routed_feed_forward, RoutedFeedForward)
+    assert no_shared.shared_feed_forward is None
+
+
+@pytest.mark.requires_accelerator
+def test_mixture_of_feed_forwards_forward_without_shared_matches_routed(device: torch.device) -> None:
+    """Test that forward without a shared network returns the routed output."""
+    module = _build_mixture_of_feed_forwards(with_shared=False, device=device)
+    input = torch.randn(5, 8, device=device)
+
+    output = module(input)
+
+    expected = module.routed_feed_forward(input)
+    assert output.shape == (5, 4)
+    torch.testing.assert_close(output, expected)
+
+
+@pytest.mark.requires_accelerator
+def test_mixture_of_feed_forwards_forward_with_shared_adds_outputs(device: torch.device) -> None:
+    """Test that forward adds the shared output and backward reaches all parameters."""
+    module = _build_mixture_of_feed_forwards(device=device)
+    shared = module.shared_feed_forward
+    assert isinstance(shared, FeedForward)
+    input = torch.randn(5, 8, device=device, requires_grad=True)
+
+    output = module(input)
+
+    expected = module.routed_feed_forward(input) + shared(input)
+    assert output.shape == (5, 4)
+    torch.testing.assert_close(output, expected)
+
+    output.sum().backward()
+    assert input.grad is not None
+    assert module.routed_feed_forward.router.gate_proj.weight.grad is not None
+    assert module.routed_feed_forward.dispatched_feed_forward.feed_forward.down_proj.weight.grad is not None
+    assert shared.up_proj.weight.grad is not None
+    assert shared.down_proj.weight.grad is not None
+
+
+# ==============================================================================
+# in_features and out_features
+# ==============================================================================
+
+
+@pytest.mark.parametrize(
+    ("config", "expected_in_features", "expected_out_features"),
+    [
+        pytest.param(
+            FeedForward.Config(
+                up_proj=Linear.Config(in_features=8, out_features=16),
+                down_proj=Linear.Config(in_features=16, out_features=4),
+            ),
+            8,
+            4,
+            id="feed_forward",
+        ),
+        pytest.param(
+            GatedFeedForward.Config(
+                gate_up_proj=Linear.Config(in_features=8, out_features=32),
+                down_proj=Linear.Config(in_features=16, out_features=4),
+            ),
+            8,
+            4,
+            id="gated_feed_forward",
+        ),
+        pytest.param(
+            GroupedFeedForward.Config(
+                up_proj=GroupedLinear.Config(num_groups=3, in_features=8, out_features=16),
+                down_proj=GroupedLinear.Config(num_groups=3, in_features=16, out_features=4),
+            ),
+            8,
+            4,
+            id="grouped_feed_forward",
+        ),
+        pytest.param(
+            GatedGroupedFeedForward.Config(
+                gate_up_proj=GroupedLinear.Config(num_groups=3, in_features=8, out_features=32),
+                down_proj=GroupedLinear.Config(num_groups=3, in_features=16, out_features=4),
+            ),
+            8,
+            4,
+            id="gated_grouped_feed_forward",
+        ),
+        pytest.param(_build_dispatched_feed_forward_config(), 8, 4, id="dispatched_feed_forward"),
+        pytest.param(_build_routed_feed_forward_config(), 8, 4, id="routed_feed_forward"),
+        pytest.param(_build_mixture_of_feed_forwards_config(), 8, 4, id="mixture_of_feed_forwards"),
+    ],
+)
+def test_feed_forward_shape_properties(
+    config: FeedForwardBase.Config
+    | GroupedFeedForwardBase.Config
+    | DispatchedFeedForward.Config
+    | RoutedFeedForward.Config
+    | MixtureOfFeedForwards.Config,
+    expected_in_features: int,
+    expected_out_features: int,
+) -> None:
+    """Test that configs and modules report their input and output widths."""
+    assert config.in_features == expected_in_features
+    assert config.out_features == expected_out_features
+
+    module = config.build()
+    assert module.in_features == expected_in_features
+    assert module.out_features == expected_out_features
