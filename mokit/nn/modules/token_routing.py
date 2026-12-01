@@ -3,6 +3,7 @@
 
 """Token routing components."""
 
+import abc
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Self, cast
@@ -42,29 +43,29 @@ class TopKGroupSelector(Module):
         stable_tie: Whether selection uses a stable descending sort.
         bias: Selection-only bias buffer of shape ``(num_groups,)`` and
             dtype ``bias_dtype``, or ``None`` when disabled.
-        expert_count: Non-persistent count buffer of shape
+        group_count: Non-persistent group-count buffer of shape
             ``(num_groups,)`` and dtype ``count_dtype``, or ``None`` when
             disabled.
 
     Note:
-        ``expert_count`` is accumulated during every forward with gradients
+        ``group_count`` is accumulated during every forward with gradients
         enabled. Evaluation and inference must run under
         ``torch.inference_mode()`` or ``torch.no_grad()`` to avoid polluting the
-        training counts and to skip the unnecessary expert-count computation.
+        training counts and to skip the unnecessary group-count computation.
 
-        The count reduction, bias update, and reset are not implemented here.
-        TODO: add the optimizer-step hook that reduces the counts across ranks
-        and updates the selection bias.
+        The group-count reduction, bias update, and reset are not implemented
+        here. TODO: add the optimizer-step hook that reduces the group counts
+        across ranks and updates the selection bias.
 
         Registered buffers are visible to distributed wrappers. Vanilla DDP
         broadcasts buffers by default, including non-persistent buffers;
-        exclude ``expert_count`` from that broadcast or disable buffer
+        exclude ``group_count`` from that broadcast or disable buffer
         broadcasting. Megatron-style DDP and FSDP2 do not broadcast registered
         buffers on every forward.
 
-        TODO: add expert capacity control, capacity-based token dropping, and
+        TODO: add group capacity control, capacity-based token dropping, and
         token masking. Until then, every score row is treated as a valid token,
-        and every selected index is assumed to be a real expert. Padding rows
+        and every selected index is assumed to be a real group. Padding rows
         from token masking and ``-1`` entries in dense routing or top-k index
         tensors from capacity/drop layouts are unsupported.
 
@@ -83,14 +84,14 @@ class TopKGroupSelector(Module):
                 favor the lower group index. If ``False``, ``torch.topk`` is used
                 with ``sorted=False``: selection is faster, but index order and tie
                 behavior are unspecified.
-            bias: Whether to create a selection-only bias and an expert-count
+            bias: Whether to create a selection-only bias and a group-count
                 buffer. The bias is applied here but is updated by an
                 optimizer-step hook, not by this module.
             bias_dtype: The dtype of the selection bias. Defaults to
                 ``torch.float32``.
-            count_dtype: The dtype of the expert-count buffer. Defaults to
+            count_dtype: The dtype of the group-count buffer. Defaults to
                 ``torch.int64``.
-            device: The device of the bias and expert-count buffers. Defaults to
+            device: The device of the bias and group-count buffers. Defaults to
                 ``None``.
 
         Raises:
@@ -125,13 +126,13 @@ class TopKGroupSelector(Module):
         if config.bias:
             self.register_buffer("bias", torch.zeros(config.num_groups, device=config.device, dtype=config.bias_dtype))
             self.register_buffer(
-                "expert_count",
+                "group_count",
                 torch.zeros_like(cast(torch.Tensor, self.bias), dtype=config.count_dtype),
                 persistent=False,
             )
         else:
             self.register_buffer("bias", None)
-            self.register_buffer("expert_count", None, persistent=False)
+            self.register_buffer("group_count", None, persistent=False)
         self.stable_tie = config.stable_tie
 
     def forward(self: Self, scores: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -158,7 +159,7 @@ class TopKGroupSelector(Module):
             ``(*, top_k)``. The scores are gathered from the unbiased scores.
 
         Side Effects:
-            When ``self.expert_count`` is not ``None`` and gradients are
+            When ``self.group_count`` is not ``None`` and gradients are
             enabled, the selected group counts are accumulated into that
             buffer in place. This side effect does not affect the returned
             tensors.
@@ -175,13 +176,13 @@ class TopKGroupSelector(Module):
             _, topk_indices = torch.topk(selection_scores, self.top_k, dim=-1, largest=True, sorted=False)
             topk_scores = torch.gather(scores, -1, topk_indices)
 
-        if self.expert_count is not None and torch.is_grad_enabled():
+        if self.group_count is not None and torch.is_grad_enabled():
             with torch.no_grad():
                 flattened_topk_indices = topk_indices.flatten()
-                self.expert_count.scatter_add_(
+                self.group_count.scatter_add_(
                     0,
                     flattened_topk_indices,
-                    torch.ones_like(flattened_topk_indices, dtype=self.expert_count.dtype),
+                    torch.ones_like(flattened_topk_indices, dtype=self.group_count.dtype),
                 )
 
         return topk_scores, topk_indices
@@ -329,56 +330,32 @@ class TopKTokenRouter(Module):
 @dataclass(frozen=True, slots=True, kw_only=True)
 class TokenDispatchState(MokitConfigBase):
     """
-    State produced by :meth:`LocalTokenDispatcher.dispatch`.
+    State produced by :meth:`TokenDispatcherBase.dispatch`.
 
     ``N`` is the number of dispatched rows.
 
     Attributes:
-        expert_scores: Selected expert scores in dispatched order, shape ``(N,)``.
+        group_scores: Selected group scores in dispatched order, shape ``(N,)``.
         token_indices: Source token index for each dispatched row, shape ``(N,)``.
         input_leading_dims: Leading dimensions of the original token tensor.
 
     """
 
-    expert_scores: torch.Tensor
+    group_scores: torch.Tensor
     token_indices: torch.Tensor
     input_leading_dims: torch.Size
 
 
-class LocalTokenDispatcher(Module):
-    """
-    A local, dropless token dispatcher.
-
-    ``dispatch`` groups routed tokens by expert and records the state needed to
-    reverse the permutation. ``combine`` weights expert outputs by their
-    routing scores and sums them back to token order.
-
-    Args:
-        config: The config of ``LocalTokenDispatcher``.
-
-    Shape:
-        - ``dispatch`` input: ``tokens`` of shape ``(*, H)``, with
-          ``expert_scores`` and ``expert_indices`` of shape ``(*, k)``.
-        - ``dispatch`` output: dispatched tokens of shape ``(N, H)`` and
-          offsets of shape ``(num_groups,)``, where ``N = M * k`` and
-          ``M = prod(*)`` is the number of input tokens.
-        - ``combine`` input: expert outputs of shape ``(N, H_out)``.
-        - ``combine`` output: ``(*, H_out)``, restoring the leading dimensions
-          of ``tokens``.
-
-    Attributes:
-        num_groups: Number of groups.
-        stable_permutation: Whether the group-major permutation is stable.
-
-    """
+class TokenDispatcherBase(Module, abc.ABC):
+    """The base class for token dispatcher implementations."""
 
     @dataclass(frozen=True, slots=True, kw_only=True)
-    class Config(Configurable.Config["LocalTokenDispatcher"]):
+    class Config[OwnerType: TokenDispatcherBase](Configurable.Config[OwnerType], abc.ABC):
         """
-        The config of ``LocalTokenDispatcher``.
+        The base config of ``TokenDispatcherBase``.
 
         Attributes:
-            num_groups: Number of groups. Must be positive.
+            num_groups: Number of groups in the routing space. Must be positive.
             stable_permutation: Whether ``dispatch`` uses a stable group-major
                 sort. ``None`` follows
                 ``torch.are_deterministic_algorithms_enabled()`` at construction
@@ -397,6 +374,106 @@ class LocalTokenDispatcher(Module):
             if self.num_groups <= 0:
                 raise ValueError(f"num_groups must be positive, got {self.num_groups}.")
 
+        @property
+        @abc.abstractmethod
+        def num_local_groups(self: Self) -> int:
+            """Return the number of groups hosted on the current rank."""
+
+    def __init__(self: Self, config: TokenDispatcherBase.Config) -> None:
+        """Initialize the common dispatcher state from its config."""
+        super().__init__()
+        self.num_groups = config.num_groups
+        self.stable_permutation = (
+            torch.are_deterministic_algorithms_enabled()
+            if config.stable_permutation is None
+            else config.stable_permutation
+        )
+
+    @property
+    @abc.abstractmethod
+    def num_local_groups(self: Self) -> int:
+        """Return the number of groups hosted on the current rank."""
+
+    @abc.abstractmethod
+    def dispatch(
+        self: Self,
+        tokens: torch.Tensor,
+        group_scores: torch.Tensor,
+        group_indices: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, TokenDispatchState]:
+        """
+        Aggregate routed tokens by group and return the dispatch state.
+
+        Args:
+            tokens: Token tensor of shape ``(*, H)``.
+            group_scores: Selected group scores of shape ``(*, k)``.
+            group_indices: Selected group indices of shape ``(*, k)``.
+
+        Returns:
+            A tuple ``(dispatched_tokens, offs, state)``.
+
+        """
+
+    @abc.abstractmethod
+    def combine(self: Self, tokens: torch.Tensor, state: TokenDispatchState) -> torch.Tensor:
+        """
+        Combine group outputs back into token order.
+
+        Args:
+            tokens: Group outputs in dispatched order.
+            state: The dispatch state returned by the matching :meth:`dispatch`.
+
+        Returns:
+            The token-aligned combined tensor.
+
+        """
+
+
+class LocalTokenDispatcher(TokenDispatcherBase):
+    """
+    A local, dropless token dispatcher.
+
+    ``dispatch`` aggregates routed tokens by group and records the state needed
+    to reverse the permutation. ``combine`` weights group outputs by their
+    routing scores and sums them back to token order.
+
+    Args:
+        config: The config of ``LocalTokenDispatcher``.
+
+    Shape:
+        - ``dispatch`` input: ``tokens`` of shape ``(*, H)``, with
+          ``group_scores`` and ``group_indices`` of shape ``(*, k)``.
+        - ``dispatch`` output: dispatched tokens of shape ``(N, H)`` and
+          offsets of shape ``(num_local_groups,)``, where ``N = M * k`` and
+          ``M = prod(*)`` is the number of input tokens.
+        - ``combine`` input: group outputs of shape ``(N, H_out)``.
+        - ``combine`` output: ``(*, H_out)``, restoring the leading dimensions
+          of ``tokens``.
+
+    Attributes:
+        num_groups: Number of groups.
+        num_local_groups: Number of groups hosted on the current rank. Always
+            equals ``num_groups``.
+        stable_permutation: Whether the group-major permutation is stable.
+
+    """
+
+    @dataclass(frozen=True, slots=True, kw_only=True)
+    class Config(TokenDispatcherBase.Config["LocalTokenDispatcher"]):
+        """
+        The config of ``LocalTokenDispatcher``.
+
+        It inherits ``num_groups`` and ``stable_permutation`` from
+        ``TokenDispatcherBase.Config``, and ``num_local_groups`` always equals
+        ``num_groups``.
+
+        """
+
+        @property
+        def num_local_groups(self: Self) -> int:
+            """Return the number of local groups, which equals ``num_groups``."""
+            return self.num_groups
+
     def __init__(self: Self, config: LocalTokenDispatcher.Config) -> None:
         """
         Initialize the local token dispatcher from its config.
@@ -405,17 +482,16 @@ class LocalTokenDispatcher(Module):
             config: The config of ``LocalTokenDispatcher``.
 
         """
-        super().__init__()
-        self.num_groups = config.num_groups
-        self.stable_permutation = (
-            torch.are_deterministic_algorithms_enabled()
-            if config.stable_permutation is None
-            else config.stable_permutation
-        )
+        super().__init__(config)
         # Group IDs are in [0, num_groups), so the largest ID is num_groups - 1.
         # Use the narrowest dtype that can represent it as the argsort key. The
-        # original int64 expert_indices is still needed for the offset histogram.
-        self._expert_indices_sort_dtype = smallest_int_dtype_for(config.num_groups - 1)
+        # original int64 group_indices is still needed for the offset histogram.
+        self._group_indices_sort_dtype = smallest_int_dtype_for(self.num_groups - 1)
+
+    @property
+    def num_local_groups(self: Self) -> int:
+        """Return the number of local groups, which equals ``num_groups``."""
+        return self.num_groups
 
     def forward(self: Self) -> None:
         """
@@ -433,24 +509,24 @@ class LocalTokenDispatcher(Module):
     def dispatch(
         self: Self,
         tokens: torch.Tensor,
-        expert_scores: torch.Tensor,
-        expert_indices: torch.Tensor,
+        group_scores: torch.Tensor,
+        group_indices: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, TokenDispatchState]:
         """
-        Group routed tokens by expert and return the dispatch state.
+        Aggregate routed tokens by group and return the dispatch state.
 
         Args:
             tokens: Token tensor of shape ``(*, H)``.
-            expert_scores: Selected expert scores of shape ``(*, k)``, with the
+            group_scores: Selected group scores of shape ``(*, k)``, with the
                 same leading dimensions as ``tokens``.
-            expert_indices: Selected expert indices of shape ``(*, k)``, with
+            group_indices: Selected group indices of shape ``(*, k)``, with
                 the same leading dimensions as ``tokens``.
 
         Returns:
             A tuple ``(dispatched_tokens, offs, state)``.
             ``dispatched_tokens`` has shape ``(N, H)`` and is ordered by group,
             where ``N`` is the number of routed rows. ``offs`` is an int32
-            cumulative end offset per group, shape ``(num_groups,)``.
+            cumulative end offset per group, shape ``(num_local_groups,)``.
             Group 0 owns the half-open rows ``[0, offs[0])``; group
             ``g > 0`` owns ``[offs[g - 1], offs[g])``. The final entry is
             ``N``. This is the end-offset layout expected by
@@ -460,30 +536,30 @@ class LocalTokenDispatcher(Module):
         """
         input_leading_dims = tokens.shape[:-1]
         tokens = tokens.reshape(-1, tokens.size(-1))
-        tokens_per_expert = expert_indices.size(-1)
+        tokens_per_group = group_indices.size(-1)
 
-        expert_scores = expert_scores.reshape(-1)
-        expert_indices = expert_indices.reshape(-1)
+        group_scores = group_scores.reshape(-1)
+        group_indices = group_indices.reshape(-1)
 
-        # Sort the narrow key, not the int64 expert_indices, for better performance.
-        perm_indices = torch.argsort(expert_indices.to(self._expert_indices_sort_dtype), stable=self.stable_permutation)
+        # Sort the narrow key, not the int64 group_indices, for better performance.
+        perm_indices = torch.argsort(group_indices.to(self._group_indices_sort_dtype), stable=self.stable_permutation)
         # Write int32 token indices directly to save bandwidth and memory.
         # index_select and scatter_add_ accept int32.
         token_indices = torch.empty_like(perm_indices, dtype=torch.int32)
-        torch.floor_divide(perm_indices, tokens_per_expert, out=token_indices)
+        torch.floor_divide(perm_indices, tokens_per_group, out=token_indices)
         repeated_tokens = tokens.index_select(0, token_indices)
 
-        # Permute the scores instead of unpermuting the expert outputs in combine
+        # Permute the scores instead of unpermuting the group outputs in combine
         # before weighting: this permutes an (N,) tensor, while the latter would
         # permute an (N, H_out) tensor.
-        permuted_expert_scores = expert_scores[perm_indices]
+        permuted_group_scores = group_scores[perm_indices]
 
         # Fixed-bin histc computes group counts without a host sync;
         # cumsum(dtype=int32) matches the end-offset contract above.
-        offs = torch.histc(expert_indices, self.num_groups, 0, self.num_groups).cumsum(0, dtype=torch.int32)
+        offs = torch.histc(group_indices, self.num_groups, 0, self.num_groups).cumsum(0, dtype=torch.int32)
 
         token_dispatch_state = TokenDispatchState(
-            expert_scores=permuted_expert_scores,
+            group_scores=permuted_group_scores,
             token_indices=token_indices,
             input_leading_dims=input_leading_dims,
         )
@@ -492,25 +568,25 @@ class LocalTokenDispatcher(Module):
 
     def combine(self: Self, tokens: torch.Tensor, state: TokenDispatchState) -> torch.Tensor:
         """
-        Weight expert outputs by their scores and sum them back to token order.
+        Weight group outputs by their scores and sum them back to token order.
 
-        The element-wise multiplication of the routing scores and the expert
+        The element-wise multiplication of the routing scores and the group
         outputs uses both operands' original dtypes; no extra cast is inserted.
         The product is then cast to ``tokens.dtype``. The reduction therefore
         adds ``tokens.dtype`` values, but the intermediate dtype used inside the
         reduction kernel is unspecified and subject to other controls.
 
         Args:
-            tokens: Expert outputs in dispatched order, shape ``(N, H_out)``.
+            tokens: Group outputs in dispatched order, shape ``(N, H_out)``.
             state: The state returned by the matching :meth:`dispatch` call.
 
         Returns:
             The combined tensor of shape ``(*input_leading_dims, H_out)`` and
-            dtype ``tokens.dtype``. Each token is the sum of its selected expert
+            dtype ``tokens.dtype``. Each token is the sum of its selected group
             outputs weighted by the corresponding routing scores.
 
         """
-        weighted_tokens = state.expert_scores.unsqueeze(-1) * tokens
+        weighted_tokens = state.group_scores.unsqueeze(-1) * tokens
         weighted_tokens = weighted_tokens.to(tokens.dtype)
 
         reduced_tokens = weighted_tokens.new_zeros((state.input_leading_dims.numel(), weighted_tokens.size(-1)))

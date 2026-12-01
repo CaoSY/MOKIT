@@ -3,6 +3,7 @@
 
 """Feed-forward network implementations."""
 
+import abc
 from dataclasses import dataclass, field
 from typing import Self
 
@@ -12,10 +13,18 @@ from mokit.core.configurable import Configurable
 from mokit.nn.modules.activation import SiLU
 from mokit.nn.modules.linear import GroupedLinear, Linear
 from mokit.nn.modules.module import Module
-from mokit.types import DType
+from mokit.nn.modules.token_routing import TokenDispatcherBase
 
 
-class FeedForward(Module):
+class FeedForwardBase(Module):
+    """The base class for feed-forward networks that apply one set of weights to all input rows."""
+
+    @dataclass(frozen=True, slots=True, kw_only=True)
+    class Config[OwnerType: FeedForwardBase](Configurable.Config[OwnerType]):
+        """The base config of ``FeedForwardBase``."""
+
+
+class FeedForward(FeedForwardBase):
     r"""
     A feed-forward network with an activation between two linear projections.
 
@@ -60,7 +69,7 @@ class FeedForward(Module):
     """
 
     @dataclass(frozen=True, slots=True, kw_only=True)
-    class Config(Configurable.Config["FeedForward"]):
+    class Config(FeedForwardBase.Config["FeedForward"]):
         """
         The config of ``FeedForward``.
 
@@ -114,7 +123,7 @@ class FeedForward(Module):
         return self.down_proj(self.activation(self.up_proj(input)))
 
 
-class GatedFeedForward(Module):
+class GatedFeedForward(FeedForwardBase):
     r"""
     A gated feed-forward network with a fused gate and up projection.
 
@@ -168,7 +177,7 @@ class GatedFeedForward(Module):
     """
 
     @dataclass(frozen=True, slots=True, kw_only=True)
-    class Config(Configurable.Config["GatedFeedForward"]):
+    class Config(FeedForwardBase.Config["GatedFeedForward"]):
         """
         The config of ``GatedFeedForward``.
 
@@ -223,7 +232,25 @@ class GatedFeedForward(Module):
         return self.down_proj(self.activation(gate) * up)
 
 
-class GroupedFeedForward(Module):
+class GroupedFeedForwardBase(Module, abc.ABC):
+    """The base class for feed-forward networks that apply one set of weights per group."""
+
+    @dataclass(frozen=True, slots=True, kw_only=True)
+    class Config[OwnerType: GroupedFeedForwardBase](Configurable.Config[OwnerType], abc.ABC):
+        """The base config of ``GroupedFeedForwardBase``."""
+
+        @property
+        @abc.abstractmethod
+        def num_groups(self: Self) -> int:
+            """Return the number of groups."""
+
+    @property
+    @abc.abstractmethod
+    def num_groups(self: Self) -> int:
+        """Return the number of groups."""
+
+
+class GroupedFeedForward(GroupedFeedForwardBase):
     r"""
     A feed-forward network with a separate weight per group.
 
@@ -283,7 +310,7 @@ class GroupedFeedForward(Module):
     """
 
     @dataclass(frozen=True, slots=True, kw_only=True)
-    class Config(Configurable.Config["GroupedFeedForward"]):
+    class Config(GroupedFeedForwardBase.Config["GroupedFeedForward"]):
         """
         The config of ``GroupedFeedForward``.
 
@@ -317,6 +344,11 @@ class GroupedFeedForward(Module):
                     f"down_proj.in_features ({self.down_proj.in_features})."
                 )
 
+        @property
+        def num_groups(self: Self) -> int:
+            """Return the number of groups."""
+            return self.up_proj.num_groups
+
     def __init__(self: Self, config: GroupedFeedForward.Config) -> None:
         """
         Initialize the grouped feed-forward network from its config.
@@ -330,12 +362,16 @@ class GroupedFeedForward(Module):
         self.activation = config.activation.build()
         self.down_proj = config.down_proj.build()
 
+    @property
+    def num_groups(self: Self) -> int:
+        """Return the number of groups."""
+        return self.up_proj.num_groups
+
     def forward(
         self: Self,
         input: torch.Tensor,
         *,
         offs: torch.Tensor | None = None,
-        out_dtype: DType | tuple[DType, DType] = None,
     ) -> torch.Tensor:
         """
         Run the forward pass.
@@ -347,26 +383,21 @@ class GroupedFeedForward(Module):
                 ``None``.
             offs: Optional offsets of shape ``(num_groups,)``. Required for
                 2D input and forbidden for 3D input.
-            out_dtype: Optional output dtype for the projections. A scalar or
-                ``None`` applies to both; a two-element tuple sets ``up_proj``
-                and ``down_proj`` separately. ``None`` follows each
-                projection's input dtype.
 
         Returns:
             The output tensor of shape ``(M, out_features)`` for 2D input, or
             ``(num_groups, M_g, out_features)`` for 3D input. The output dtype
-            is the dtype requested for ``down_proj`` when provided; otherwise
+            is the configured ``down_proj.out_dtype`` when provided; otherwise
             it is the dtype produced by the activation. For 2D input, rows
             past ``offs[-1]`` are left uninitialized; callers must mask or
             discard them.
 
         """
-        up_out_dtype, down_out_dtype = out_dtype if isinstance(out_dtype, tuple) else (out_dtype, out_dtype)
-        hidden = self.activation(self.up_proj(input, offs=offs, out_dtype=up_out_dtype))
-        return self.down_proj(hidden, offs=offs, out_dtype=down_out_dtype)
+        hidden = self.activation(self.up_proj(input, offs=offs))
+        return self.down_proj(hidden, offs=offs)
 
 
-class GatedGroupedFeedForward(Module):
+class GatedGroupedFeedForward(GroupedFeedForwardBase):
     r"""
     A gated feed-forward network with a separate fused weight per group.
 
@@ -430,7 +461,7 @@ class GatedGroupedFeedForward(Module):
     """
 
     @dataclass(frozen=True, slots=True, kw_only=True)
-    class Config(Configurable.Config["GatedGroupedFeedForward"]):
+    class Config(GroupedFeedForwardBase.Config["GatedGroupedFeedForward"]):
         """
         The config of ``GatedGroupedFeedForward``.
 
@@ -464,6 +495,11 @@ class GatedGroupedFeedForward(Module):
                     f"twice down_proj.in_features ({self.down_proj.in_features})."
                 )
 
+        @property
+        def num_groups(self: Self) -> int:
+            """Return the number of groups."""
+            return self.gate_up_proj.num_groups
+
     def __init__(self: Self, config: GatedGroupedFeedForward.Config) -> None:
         """
         Initialize the gated grouped feed-forward network from its config.
@@ -477,12 +513,16 @@ class GatedGroupedFeedForward(Module):
         self.activation = config.activation.build()
         self.down_proj = config.down_proj.build()
 
+    @property
+    def num_groups(self: Self) -> int:
+        """Return the number of groups."""
+        return self.gate_up_proj.num_groups
+
     def forward(
         self: Self,
         input: torch.Tensor,
         *,
         offs: torch.Tensor | None = None,
-        out_dtype: DType | tuple[DType, DType] = None,
     ) -> torch.Tensor:
         """
         Run the forward pass.
@@ -494,20 +534,96 @@ class GatedGroupedFeedForward(Module):
                 ``None``.
             offs: Optional offsets of shape ``(num_groups,)``. Required for
                 2D input and forbidden for 3D input.
-            out_dtype: Optional output dtype for the projections. A scalar or
-                ``None`` applies to both; a two-element tuple sets
-                ``gate_up_proj`` and ``down_proj`` separately. ``None``
-                follows each projection's input dtype.
 
         Returns:
             The output tensor of shape ``(M, out_features)`` for 2D input, or
             ``(num_groups, M_g, out_features)`` for 3D input. The output dtype
-            is the dtype requested for ``down_proj`` when provided; otherwise
+            is the configured ``down_proj.out_dtype`` when provided; otherwise
             it is the dtype produced by the activation. For 2D input, rows
             past ``offs[-1]`` are left uninitialized; callers must mask or
             discard them.
 
         """
-        gate_up_out_dtype, down_out_dtype = out_dtype if isinstance(out_dtype, tuple) else (out_dtype, out_dtype)
-        gate, up = self.gate_up_proj(input, offs=offs, out_dtype=gate_up_out_dtype).tensor_split(2, dim=-1)
-        return self.down_proj(self.activation(gate) * up, offs=offs, out_dtype=down_out_dtype)
+        gate, up = self.gate_up_proj(input, offs=offs).tensor_split(2, dim=-1)
+        return self.down_proj(self.activation(gate) * up, offs=offs)
+
+
+class DispatchedFeedForward(Module):
+    """
+    A dispatched feed-forward network.
+
+    The dispatcher groups routed tokens by group, the grouped feed-forward
+    network transforms each group, and the dispatcher combines the group
+    outputs back into token order.
+
+    Args:
+        config: The config of ``DispatchedFeedForward``.
+
+    Attributes:
+        dispatcher: The token dispatcher.
+        feed_forward: The grouped feed-forward network.
+
+    """
+
+    @dataclass(frozen=True, slots=True, kw_only=True)
+    class Config(Configurable.Config["DispatchedFeedForward"]):
+        """
+        The config of ``DispatchedFeedForward``.
+
+        Attributes:
+            dispatcher: The token dispatcher config. Its ``num_local_groups``
+                must equal ``feed_forward.num_groups``.
+            feed_forward: The grouped feed-forward config.
+
+        Raises:
+            ValueError: If ``dispatcher.num_local_groups`` does not equal
+                ``feed_forward.num_groups``.
+
+        """
+
+        dispatcher: TokenDispatcherBase.Config
+        feed_forward: GroupedFeedForwardBase.Config
+
+        def __post_init__(self: Self) -> None:
+            """Validate that the dispatcher and feed-forward group counts agree."""
+            if self.dispatcher.num_local_groups != self.feed_forward.num_groups:
+                raise ValueError(
+                    f"dispatcher.num_local_groups ({self.dispatcher.num_local_groups}) must equal "
+                    f"feed_forward.num_groups ({self.feed_forward.num_groups})."
+                )
+
+    def __init__(self: Self, config: DispatchedFeedForward.Config) -> None:
+        """
+        Initialize the dispatched feed-forward network from its config.
+
+        Args:
+            config: The config of ``DispatchedFeedForward``.
+
+        """
+        super().__init__()
+        self.dispatcher = config.dispatcher.build()
+        self.feed_forward = config.feed_forward.build()
+
+    def forward(
+        self: Self,
+        tokens: torch.Tensor,
+        group_scores: torch.Tensor,
+        group_indices: torch.Tensor,
+    ) -> torch.Tensor:
+        """
+        Dispatch, transform, and combine routed tokens.
+
+        Args:
+            tokens: Token tensor of shape ``(*, H)``.
+            group_scores: Selected group scores of shape ``(*, k)``.
+            group_indices: Selected group indices of shape ``(*, k)``.
+
+        Returns:
+            The combined tensor of shape ``(*, H_out)``, where ``H_out`` is
+            the output width of the grouped feed-forward network.
+
+        """
+        dispatched_tokens, offs, dispatch_state = self.dispatcher.dispatch(tokens, group_scores, group_indices)
+        output_tokens = self.feed_forward(dispatched_tokens, offs=offs)
+        combined_tokens = self.dispatcher.combine(output_tokens, dispatch_state)
+        return combined_tokens

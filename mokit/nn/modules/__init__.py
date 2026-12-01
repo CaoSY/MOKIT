@@ -5,15 +5,19 @@
 
 from mokit.nn.modules.activation import PReLU, SiLU
 from mokit.nn.modules.feed_forward import (
+    DispatchedFeedForward,
     FeedForward,
+    FeedForwardBase,
     GatedFeedForward,
     GatedGroupedFeedForward,
     GroupedFeedForward,
+    GroupedFeedForwardBase,
 )
 from mokit.nn.modules.linear import BatchedLinear, GroupedLinear, Identity, Linear
 from mokit.nn.modules.module import Module
 from mokit.nn.modules.token_routing import (
     LocalTokenDispatcher,
+    TokenDispatcherBase,
     TokenDispatchState,
     TopKGroupSelector,
     TopKTokenRouter,
@@ -21,10 +25,13 @@ from mokit.nn.modules.token_routing import (
 
 __all__ = [
     "BatchedLinear",
+    "DispatchedFeedForward",
     "FeedForward",
+    "FeedForwardBase",
     "GatedFeedForward",
     "GatedGroupedFeedForward",
     "GroupedFeedForward",
+    "GroupedFeedForwardBase",
     "GroupedLinear",
     "Identity",
     "Linear",
@@ -33,6 +40,7 @@ __all__ = [
     "PReLU",
     "SiLU",
     "TokenDispatchState",
+    "TokenDispatcherBase",
     "TopKGroupSelector",
     "TopKTokenRouter",
 ]
