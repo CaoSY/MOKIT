@@ -13,12 +13,14 @@ import torch.nn.functional as F
 from mokit.core.configurable import Configurable
 from mokit.nn.modules.activation import PReLU, SiLU
 from mokit.nn.modules.feed_forward import (
+    DispatchedFeedForward,
     FeedForward,
     GatedFeedForward,
     GatedGroupedFeedForward,
     GroupedFeedForward,
 )
 from mokit.nn.modules.linear import GroupedLinear, Linear
+from mokit.nn.modules.token_routing import LocalTokenDispatcher
 from mokit.types import DType
 
 # ==============================================================================
@@ -1534,3 +1536,96 @@ def test_gated_grouped_feed_forward_forward_backward_reaches_activation_paramete
 
     assert activation.weight.grad is not None
     assert activation.weight.grad.shape == activation.weight.shape
+
+
+# ==============================================================================
+# DispatchedFeedForward
+# ==============================================================================
+
+
+def _build_dispatched_feed_forward(
+    num_groups: int = 3,
+    in_features: int = 8,
+    hidden_features: int = 16,
+    out_features: int = 4,
+    *,
+    device: torch.device | None = None,
+) -> DispatchedFeedForward:
+    """Build a dispatched feed-forward network from its config."""
+    return DispatchedFeedForward.Config(
+        dispatcher=LocalTokenDispatcher.Config(num_groups=num_groups, stable_permutation=True),
+        feed_forward=GatedGroupedFeedForward.Config(
+            gate_up_proj=GroupedLinear.Config(
+                num_groups=num_groups,
+                in_features=in_features,
+                out_features=2 * hidden_features,
+                device=device,
+            ),
+            down_proj=GroupedLinear.Config(
+                num_groups=num_groups,
+                in_features=hidden_features,
+                out_features=out_features,
+                device=device,
+            ),
+        ),
+    ).build()
+
+
+def test_dispatched_feed_forward_binds_its_config() -> None:
+    """Test that the config is bound to DispatchedFeedForward."""
+    assert DispatchedFeedForward.Config._owner is DispatchedFeedForward
+
+
+def test_dispatched_feed_forward_config_rejects_mismatched_group_counts() -> None:
+    """Test that the dispatcher and feed-forward group counts must agree."""
+    with pytest.raises(ValueError, match="must equal"):
+        DispatchedFeedForward.Config(
+            dispatcher=LocalTokenDispatcher.Config(num_groups=3),
+            feed_forward=GatedGroupedFeedForward.Config(
+                gate_up_proj=GroupedLinear.Config(num_groups=4, in_features=8, out_features=32),
+                down_proj=GroupedLinear.Config(num_groups=4, in_features=16, out_features=4),
+            ),
+        )
+
+
+def test_dispatched_feed_forward_init_builds_modules() -> None:
+    """Test that __init__ builds the dispatcher and grouped feed-forward network."""
+    module = _build_dispatched_feed_forward()
+
+    assert isinstance(module.dispatcher, LocalTokenDispatcher)
+    assert isinstance(module.feed_forward, GatedGroupedFeedForward)
+    assert module.dispatcher.num_local_groups == 3
+    assert module.feed_forward.num_groups == 3
+
+
+@pytest.mark.requires_accelerator
+def test_dispatched_feed_forward_forward_matches_manual_composition(device: torch.device) -> None:
+    """Test that forward dispatches, transforms, and combines routed tokens."""
+    module = _build_dispatched_feed_forward(device=device)
+    tokens = torch.randn(5, 8, device=device)
+    group_scores = torch.rand(5, 2, device=device)
+    group_indices = torch.tensor([[0, 1], [1, 2], [2, 0], [0, 2], [2, 1]], dtype=torch.int64, device=device)
+
+    output = module(tokens, group_scores, group_indices)
+
+    dispatched, offs, state = module.dispatcher.dispatch(tokens, group_scores, group_indices)
+    transformed = module.feed_forward(dispatched, offs=offs)
+    expected = module.dispatcher.combine(transformed, state)
+    assert output.shape == (5, 4)
+    torch.testing.assert_close(output, expected)
+
+
+@pytest.mark.requires_accelerator
+def test_dispatched_feed_forward_forward_backward_reaches_inputs(device: torch.device) -> None:
+    """Test that forward propagates gradients to the inputs and feed-forward weights."""
+    module = _build_dispatched_feed_forward(device=device)
+    tokens = torch.randn(5, 8, device=device, requires_grad=True)
+    group_scores = torch.rand(5, 2, device=device, requires_grad=True)
+    group_indices = torch.tensor([[0, 1], [1, 2], [2, 0], [0, 2], [2, 1]], dtype=torch.int64, device=device)
+
+    module(tokens, group_scores, group_indices).sum().backward()
+
+    assert tokens.grad is not None
+    assert group_scores.grad is not None
+    assert module.feed_forward.gate_up_proj.weight.grad is not None
+    assert module.feed_forward.down_proj.weight.grad is not None

@@ -13,6 +13,7 @@ from mokit.core.configurable import Configurable
 from mokit.nn.modules.activation import SiLU
 from mokit.nn.modules.linear import GroupedLinear, Linear
 from mokit.nn.modules.module import Module
+from mokit.nn.modules.token_routing import TokenDispatcherBase
 
 
 class FeedForwardBase(Module):
@@ -545,3 +546,84 @@ class GatedGroupedFeedForward(GroupedFeedForwardBase):
         """
         gate, up = self.gate_up_proj(input, offs=offs).tensor_split(2, dim=-1)
         return self.down_proj(self.activation(gate) * up, offs=offs)
+
+
+class DispatchedFeedForward(Module):
+    """
+    A dispatched feed-forward network.
+
+    The dispatcher groups routed tokens by group, the grouped feed-forward
+    network transforms each group, and the dispatcher combines the group
+    outputs back into token order.
+
+    Args:
+        config: The config of ``DispatchedFeedForward``.
+
+    Attributes:
+        dispatcher: The token dispatcher.
+        feed_forward: The grouped feed-forward network.
+
+    """
+
+    @dataclass(frozen=True, slots=True, kw_only=True)
+    class Config(Configurable.Config["DispatchedFeedForward"]):
+        """
+        The config of ``DispatchedFeedForward``.
+
+        Attributes:
+            dispatcher: The token dispatcher config. Its ``num_local_groups``
+                must equal ``feed_forward.num_groups``.
+            feed_forward: The grouped feed-forward config.
+
+        Raises:
+            ValueError: If ``dispatcher.num_local_groups`` does not equal
+                ``feed_forward.num_groups``.
+
+        """
+
+        dispatcher: TokenDispatcherBase.Config
+        feed_forward: GroupedFeedForwardBase.Config
+
+        def __post_init__(self: Self) -> None:
+            """Validate that the dispatcher and feed-forward group counts agree."""
+            if self.dispatcher.num_local_groups != self.feed_forward.num_groups:
+                raise ValueError(
+                    f"dispatcher.num_local_groups ({self.dispatcher.num_local_groups}) must equal "
+                    f"feed_forward.num_groups ({self.feed_forward.num_groups})."
+                )
+
+    def __init__(self: Self, config: DispatchedFeedForward.Config) -> None:
+        """
+        Initialize the dispatched feed-forward network from its config.
+
+        Args:
+            config: The config of ``DispatchedFeedForward``.
+
+        """
+        super().__init__()
+        self.dispatcher = config.dispatcher.build()
+        self.feed_forward = config.feed_forward.build()
+
+    def forward(
+        self: Self,
+        tokens: torch.Tensor,
+        group_scores: torch.Tensor,
+        group_indices: torch.Tensor,
+    ) -> torch.Tensor:
+        """
+        Dispatch, transform, and combine routed tokens.
+
+        Args:
+            tokens: Token tensor of shape ``(*, H)``.
+            group_scores: Selected group scores of shape ``(*, k)``.
+            group_indices: Selected group indices of shape ``(*, k)``.
+
+        Returns:
+            The combined tensor of shape ``(*, H_out)``, where ``H_out`` is
+            the output width of the grouped feed-forward network.
+
+        """
+        dispatched_tokens, offs, dispatch_state = self.dispatcher.dispatch(tokens, group_scores, group_indices)
+        output_tokens = self.feed_forward(dispatched_tokens, offs=offs)
+        combined_tokens = self.dispatcher.combine(output_tokens, dispatch_state)
+        return combined_tokens
