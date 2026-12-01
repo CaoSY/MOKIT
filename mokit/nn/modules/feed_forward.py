@@ -3,6 +3,7 @@
 
 """Feed-forward network implementations."""
 
+import abc
 from dataclasses import dataclass, field
 from typing import Self
 
@@ -231,12 +232,22 @@ class GatedFeedForward(FeedForwardBase):
         return self.down_proj(self.activation(gate) * up)
 
 
-class GroupedFeedForwardBase(Module):
+class GroupedFeedForwardBase(Module, abc.ABC):
     """The base class for feed-forward networks that apply one set of weights per group."""
 
     @dataclass(frozen=True, slots=True, kw_only=True)
-    class Config[OwnerType: GroupedFeedForwardBase](Configurable.Config[OwnerType]):
+    class Config[OwnerType: GroupedFeedForwardBase](Configurable.Config[OwnerType], abc.ABC):
         """The base config of ``GroupedFeedForwardBase``."""
+
+        @property
+        @abc.abstractmethod
+        def num_groups(self: Self) -> int:
+            """Return the number of groups."""
+
+    @property
+    @abc.abstractmethod
+    def num_groups(self: Self) -> int:
+        """Return the number of groups."""
 
 
 class GroupedFeedForward(GroupedFeedForwardBase):
@@ -333,6 +344,11 @@ class GroupedFeedForward(GroupedFeedForwardBase):
                     f"down_proj.in_features ({self.down_proj.in_features})."
                 )
 
+        @property
+        def num_groups(self: Self) -> int:
+            """Return the number of groups."""
+            return self.up_proj.num_groups
+
     def __init__(self: Self, config: GroupedFeedForward.Config) -> None:
         """
         Initialize the grouped feed-forward network from its config.
@@ -345,6 +361,11 @@ class GroupedFeedForward(GroupedFeedForwardBase):
         self.up_proj = config.up_proj.build()
         self.activation = config.activation.build()
         self.down_proj = config.down_proj.build()
+
+    @property
+    def num_groups(self: Self) -> int:
+        """Return the number of groups."""
+        return self.up_proj.num_groups
 
     def forward(
         self: Self,
@@ -480,6 +501,11 @@ class GatedGroupedFeedForward(GroupedFeedForwardBase):
                     f"twice down_proj.in_features ({self.down_proj.in_features})."
                 )
 
+        @property
+        def num_groups(self: Self) -> int:
+            """Return the number of groups."""
+            return self.gate_up_proj.num_groups
+
     def __init__(self: Self, config: GatedGroupedFeedForward.Config) -> None:
         """
         Initialize the gated grouped feed-forward network from its config.
@@ -492,6 +518,11 @@ class GatedGroupedFeedForward(GroupedFeedForwardBase):
         self.gate_up_proj = config.gate_up_proj.build()
         self.activation = config.activation.build()
         self.down_proj = config.down_proj.build()
+
+    @property
+    def num_groups(self: Self) -> int:
+        """Return the number of groups."""
+        return self.gate_up_proj.num_groups
 
     def forward(
         self: Self,
