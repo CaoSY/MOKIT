@@ -547,23 +547,36 @@ def test_grouped_forward_preserves_dtype(dtype: torch.dtype) -> None:
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16], ids=["fp32", "bf16"])
-def test_grouped_forward_accepts_matching_out_dtype(dtype: torch.dtype) -> None:
-    """Test that out_dtype matching the input dtype is accepted."""
-    module = GroupedLinear.Config(num_groups=3, in_features=16, out_features=8, dtype=dtype).build()
+def test_grouped_forward_accepts_matching_configured_out_dtype(dtype: torch.dtype) -> None:
+    """Test that a configured out_dtype matching the input dtype is accepted."""
+    module = GroupedLinear.Config(
+        num_groups=3,
+        in_features=16,
+        out_features=8,
+        dtype=dtype,
+        out_dtype=dtype,
+    ).build()
     input = torch.randn(10, 16, dtype=dtype)
     offs = torch.tensor([2, 5, 10], dtype=torch.int32)
 
-    assert module(input, offs=offs, out_dtype=dtype).dtype is dtype
+    assert module.out_dtype is dtype
+    assert module(input, offs=offs).dtype is dtype
 
 
-def test_grouped_forward_rejects_mismatched_out_dtype() -> None:
-    """Test that a mismatched out_dtype is rejected."""
-    module = GroupedLinear.Config(num_groups=3, in_features=16, out_features=8, dtype=torch.float32).build()
+def test_grouped_forward_rejects_mismatched_configured_out_dtype() -> None:
+    """Test that a configured out_dtype mismatching the input dtype is rejected."""
+    module = GroupedLinear.Config(
+        num_groups=3,
+        in_features=16,
+        out_features=8,
+        dtype=torch.float32,
+        out_dtype=torch.bfloat16,
+    ).build()
     input = torch.randn(10, 16)
     offs = torch.tensor([2, 5, 10], dtype=torch.int32)
 
     with pytest.raises(RuntimeError, match="output dtype must match"):
-        module(input, offs=offs, out_dtype=torch.bfloat16)
+        module(input, offs=offs)
 
 
 def test_grouped_forward_rejects_int64_offsets() -> None:

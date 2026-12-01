@@ -250,6 +250,8 @@ class GroupedLinear(Module):
             :math:`(G \cdot H_\text{out})`, whose ``dim0`` is also
             ``num_groups * out_features``. It is initialized in the same range
             as the weight, or is ``None`` when ``bias=False``.
+        out_dtype: The configured output dtype, or ``None`` to follow each
+            call's input dtype.
 
     Examples::
 
@@ -274,6 +276,8 @@ class GroupedLinear(Module):
             bias: If ``False``, the layer will not learn an additive bias. Defaults to ``True``.
             device: The device of the parameters. Defaults to ``None``.
             dtype: The dtype of the parameters. Defaults to ``None``.
+            out_dtype: The dtype of the output. Defaults to ``None``, which
+                follows the input dtype.
 
         """
 
@@ -283,6 +287,7 @@ class GroupedLinear(Module):
         bias: bool = True
         device: Device = None
         dtype: DType = None
+        out_dtype: DType = None
 
     def __init__(self: Self, config: GroupedLinear.Config) -> None:
         """
@@ -297,6 +302,7 @@ class GroupedLinear(Module):
         self.num_groups = config.num_groups
         self.in_features = config.in_features
         self.out_features = config.out_features
+        self.out_dtype = config.out_dtype
 
         total_out_features = config.num_groups * config.out_features
         self.weight = torch.nn.Parameter(torch.empty((total_out_features, config.in_features), **factory_kwargs))
@@ -327,7 +333,6 @@ class GroupedLinear(Module):
         input: torch.Tensor,
         *,
         offs: torch.Tensor | None = None,
-        out_dtype: torch.dtype | None = None,
     ) -> torch.Tensor:
         """
         Run the forward pass.
@@ -339,8 +344,6 @@ class GroupedLinear(Module):
                 ``None``.
             offs: Optional offsets of shape ``(num_groups,)``. Required for
                 2D input and forbidden for 3D input.
-            out_dtype: Optional output dtype. When provided, the returned
-                tensor has this dtype; otherwise it has ``input.dtype``.
 
         The grouped GEMM operands are passed directly to
         :func:`torch.nn.functional.grouped_mm` and must satisfy its
@@ -348,10 +351,10 @@ class GroupedLinear(Module):
 
         Returns:
             The output tensor of shape ``(M, out_features)`` for 2D input, or
-            ``(num_groups, M_g, out_features)`` for 3D input. Its dtype is
-            ``out_dtype`` when provided, otherwise ``input.dtype``. For 2D
-            input, rows past ``offs[-1]`` are left uninitialized; callers must
-            mask or discard them.
+            ``(num_groups, M_g, out_features)`` for 3D input. Its dtype is the
+            configured ``out_dtype`` when provided, otherwise ``input.dtype``.
+            For 2D input, rows past ``offs[-1]`` are left uninitialized;
+            callers must mask or discard them.
 
         Note:
             TODO: When ``grouped_mm`` supports ``bias`` with autograd, pass
@@ -363,7 +366,7 @@ class GroupedLinear(Module):
             (self.num_groups, self.out_features, self.in_features),
         ).transpose(-2, -1)
 
-        out = F.grouped_mm(input, weight_t, offs=offs, out_dtype=out_dtype)
+        out = F.grouped_mm(input, weight_t, offs=offs, out_dtype=self.out_dtype)
 
         if self.bias is not None:
             bias = torch.reshape(self.bias, (self.num_groups, self.out_features))
