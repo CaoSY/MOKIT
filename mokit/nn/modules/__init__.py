@@ -12,6 +12,7 @@ from mokit.nn.modules.feed_forward import (
     GatedGroupedFeedForward,
     GroupedFeedForward,
     GroupedFeedForwardBase,
+    MixtureOfFeedForwards,
     RoutedFeedForward,
 )
 from mokit.nn.modules.linear import BatchedLinear, GroupedLinear, Identity, Linear
@@ -37,6 +38,7 @@ __all__ = [
     "Identity",
     "Linear",
     "LocalTokenDispatcher",
+    "MixtureOfFeedForwards",
     "Module",
     "PReLU",
     "RoutedFeedForward",

@@ -859,3 +859,113 @@ class RoutedFeedForward(Module):
         """
         group_scores, group_indices = self.router(input)
         return self.dispatched_feed_forward(input, group_scores, group_indices)
+
+
+class MixtureOfFeedForwards(Module):
+    """
+    A mixture of routed and optional shared feed-forward networks.
+
+    The routed feed-forward network handles the top-k routed groups for each
+    token. When a shared feed-forward network is configured, its output is added
+    to the routed output.
+
+    Args:
+        config: The config of ``MixtureOfFeedForwards``.
+
+    Attributes:
+        in_features: Size of each input sample.
+        out_features: Size of each output sample.
+        routed_feed_forward: The routed feed-forward network.
+        shared_feed_forward: The optional shared feed-forward network, or ``None``.
+
+    """
+
+    @dataclass(frozen=True, slots=True, kw_only=True)
+    class Config(Configurable.Config["MixtureOfFeedForwards"]):
+        """
+        The config of ``MixtureOfFeedForwards``.
+
+        Attributes:
+            routed_feed_forward: The routed feed-forward config.
+            shared_feed_forward: The optional shared feed-forward config. Its
+                input and output widths must match the routed network. Defaults
+                to ``None``.
+
+        Raises:
+            ValueError: If either of the following holds:
+                - ``shared_feed_forward.in_features`` does not equal
+                  ``routed_feed_forward.in_features``;
+                - ``shared_feed_forward.out_features`` does not equal
+                  ``routed_feed_forward.out_features``.
+
+        """
+
+        routed_feed_forward: RoutedFeedForward.Config
+        shared_feed_forward: FeedForwardBase.Config | None = None
+
+        def __post_init__(self: Self) -> None:
+            """Validate that the shared feed-forward matches the routed shape."""
+            if self.shared_feed_forward is None:
+                return
+
+            if self.shared_feed_forward.in_features != self.routed_feed_forward.in_features:
+                raise ValueError(
+                    f"shared_feed_forward.in_features ({self.shared_feed_forward.in_features}) must equal "
+                    f"routed_feed_forward.in_features ({self.routed_feed_forward.in_features})."
+                )
+
+            if self.shared_feed_forward.out_features != self.routed_feed_forward.out_features:
+                raise ValueError(
+                    f"shared_feed_forward.out_features ({self.shared_feed_forward.out_features}) must equal "
+                    f"routed_feed_forward.out_features ({self.routed_feed_forward.out_features})."
+                )
+
+        @property
+        def in_features(self: Self) -> int:
+            """Return the size of each input sample."""
+            return self.routed_feed_forward.in_features
+
+        @property
+        def out_features(self: Self) -> int:
+            """Return the size of each output sample."""
+            return self.routed_feed_forward.out_features
+
+    def __init__(self: Self, config: MixtureOfFeedForwards.Config) -> None:
+        """
+        Initialize the mixture of feed-forward networks from its config.
+
+        Args:
+            config: The config of ``MixtureOfFeedForwards``.
+
+        """
+        super().__init__()
+        self.routed_feed_forward = config.routed_feed_forward.build()
+        self.shared_feed_forward = None if config.shared_feed_forward is None else config.shared_feed_forward.build()
+
+    @property
+    def in_features(self: Self) -> int:
+        """Return the size of each input sample."""
+        return self.routed_feed_forward.in_features
+
+    @property
+    def out_features(self: Self) -> int:
+        """Return the size of each output sample."""
+        return self.routed_feed_forward.out_features
+
+    def forward(self: Self, input: torch.Tensor) -> torch.Tensor:
+        """
+        Run the routed feed-forward network and add the shared output when enabled.
+
+        Args:
+            input: The input tensor of shape ``(*, in_features)``.
+
+        Returns:
+            The output tensor of shape ``(*, out_features)``.
+
+        """
+        routed_output = self.routed_feed_forward(input)
+
+        if self.shared_feed_forward is None:
+            return routed_output
+
+        return routed_output + self.shared_feed_forward(input)
