@@ -16,12 +16,32 @@ from mokit.nn.modules.module import Module
 from mokit.nn.modules.token_routing import TokenDispatcherBase, TopKTokenRouter
 
 
-class FeedForwardBase(Module):
+class FeedForwardBase(Module, abc.ABC):
     """The base class for feed-forward networks that apply one set of weights to all input rows."""
 
     @dataclass(frozen=True, slots=True, kw_only=True)
-    class Config[OwnerType: FeedForwardBase](Configurable.Config[OwnerType]):
+    class Config[OwnerType: FeedForwardBase](Configurable.Config[OwnerType], abc.ABC):
         """The base config of ``FeedForwardBase``."""
+
+        @property
+        @abc.abstractmethod
+        def in_features(self: Self) -> int:
+            """Return the size of each input sample."""
+
+        @property
+        @abc.abstractmethod
+        def out_features(self: Self) -> int:
+            """Return the size of each output sample."""
+
+    @property
+    @abc.abstractmethod
+    def in_features(self: Self) -> int:
+        """Return the size of each input sample."""
+
+    @property
+    @abc.abstractmethod
+    def out_features(self: Self) -> int:
+        """Return the size of each output sample."""
 
 
 class FeedForward(FeedForwardBase):
@@ -96,6 +116,16 @@ class FeedForward(FeedForwardBase):
                     f"down_proj.in_features ({self.down_proj.in_features})."
                 )
 
+        @property
+        def in_features(self: Self) -> int:
+            """Return the size of each input sample."""
+            return self.up_proj.in_features
+
+        @property
+        def out_features(self: Self) -> int:
+            """Return the size of each output sample."""
+            return self.down_proj.out_features
+
     def __init__(self: Self, config: FeedForward.Config) -> None:
         """
         Initialize the feed-forward network from its config.
@@ -108,6 +138,16 @@ class FeedForward(FeedForwardBase):
         self.up_proj = config.up_proj.build()
         self.activation = config.activation.build()
         self.down_proj = config.down_proj.build()
+
+    @property
+    def in_features(self: Self) -> int:
+        """Return the size of each input sample."""
+        return self.up_proj.in_features
+
+    @property
+    def out_features(self: Self) -> int:
+        """Return the size of each output sample."""
+        return self.down_proj.out_features
 
     def forward(self: Self, input: torch.Tensor) -> torch.Tensor:
         """
@@ -204,6 +244,16 @@ class GatedFeedForward(FeedForwardBase):
                     f"twice down_proj.in_features ({self.down_proj.in_features})."
                 )
 
+        @property
+        def in_features(self: Self) -> int:
+            """Return the size of each input sample."""
+            return self.gate_up_proj.in_features
+
+        @property
+        def out_features(self: Self) -> int:
+            """Return the size of each output sample."""
+            return self.down_proj.out_features
+
     def __init__(self: Self, config: GatedFeedForward.Config) -> None:
         """
         Initialize the gated feed-forward network from its config.
@@ -216,6 +266,16 @@ class GatedFeedForward(FeedForwardBase):
         self.gate_up_proj = config.gate_up_proj.build()
         self.activation = config.activation.build()
         self.down_proj = config.down_proj.build()
+
+    @property
+    def in_features(self: Self) -> int:
+        """Return the size of each input sample."""
+        return self.gate_up_proj.in_features
+
+    @property
+    def out_features(self: Self) -> int:
+        """Return the size of each output sample."""
+        return self.down_proj.out_features
 
     def forward(self: Self, input: torch.Tensor) -> torch.Tensor:
         """
@@ -244,10 +304,30 @@ class GroupedFeedForwardBase(Module, abc.ABC):
         def num_groups(self: Self) -> int:
             """Return the number of groups."""
 
+        @property
+        @abc.abstractmethod
+        def in_features(self: Self) -> int:
+            """Return the size of each input sample."""
+
+        @property
+        @abc.abstractmethod
+        def out_features(self: Self) -> int:
+            """Return the size of each output sample."""
+
     @property
     @abc.abstractmethod
     def num_groups(self: Self) -> int:
         """Return the number of groups."""
+
+    @property
+    @abc.abstractmethod
+    def in_features(self: Self) -> int:
+        """Return the size of each input sample."""
+
+    @property
+    @abc.abstractmethod
+    def out_features(self: Self) -> int:
+        """Return the size of each output sample."""
 
 
 class GroupedFeedForward(GroupedFeedForwardBase):
@@ -349,6 +429,16 @@ class GroupedFeedForward(GroupedFeedForwardBase):
             """Return the number of groups."""
             return self.up_proj.num_groups
 
+        @property
+        def in_features(self: Self) -> int:
+            """Return the size of each input sample."""
+            return self.up_proj.in_features
+
+        @property
+        def out_features(self: Self) -> int:
+            """Return the size of each output sample."""
+            return self.down_proj.out_features
+
     def __init__(self: Self, config: GroupedFeedForward.Config) -> None:
         """
         Initialize the grouped feed-forward network from its config.
@@ -366,6 +456,16 @@ class GroupedFeedForward(GroupedFeedForwardBase):
     def num_groups(self: Self) -> int:
         """Return the number of groups."""
         return self.up_proj.num_groups
+
+    @property
+    def in_features(self: Self) -> int:
+        """Return the size of each input sample."""
+        return self.up_proj.in_features
+
+    @property
+    def out_features(self: Self) -> int:
+        """Return the size of each output sample."""
+        return self.down_proj.out_features
 
     def forward(
         self: Self,
@@ -500,6 +600,16 @@ class GatedGroupedFeedForward(GroupedFeedForwardBase):
             """Return the number of groups."""
             return self.gate_up_proj.num_groups
 
+        @property
+        def in_features(self: Self) -> int:
+            """Return the size of each input sample."""
+            return self.gate_up_proj.in_features
+
+        @property
+        def out_features(self: Self) -> int:
+            """Return the size of each output sample."""
+            return self.down_proj.out_features
+
     def __init__(self: Self, config: GatedGroupedFeedForward.Config) -> None:
         """
         Initialize the gated grouped feed-forward network from its config.
@@ -517,6 +627,16 @@ class GatedGroupedFeedForward(GroupedFeedForwardBase):
     def num_groups(self: Self) -> int:
         """Return the number of groups."""
         return self.gate_up_proj.num_groups
+
+    @property
+    def in_features(self: Self) -> int:
+        """Return the size of each input sample."""
+        return self.gate_up_proj.in_features
+
+    @property
+    def out_features(self: Self) -> int:
+        """Return the size of each output sample."""
+        return self.down_proj.out_features
 
     def forward(
         self: Self,
@@ -592,6 +712,16 @@ class DispatchedFeedForward(Module):
                     f"feed_forward.num_groups ({self.feed_forward.num_groups})."
                 )
 
+        @property
+        def in_features(self: Self) -> int:
+            """Return the size of each input sample."""
+            return self.feed_forward.in_features
+
+        @property
+        def out_features(self: Self) -> int:
+            """Return the size of each output sample."""
+            return self.feed_forward.out_features
+
     def __init__(self: Self, config: DispatchedFeedForward.Config) -> None:
         """
         Initialize the dispatched feed-forward network from its config.
@@ -603,6 +733,16 @@ class DispatchedFeedForward(Module):
         super().__init__()
         self.dispatcher = config.dispatcher.build()
         self.feed_forward = config.feed_forward.build()
+
+    @property
+    def in_features(self: Self) -> int:
+        """Return the size of each input sample."""
+        return self.feed_forward.in_features
+
+    @property
+    def out_features(self: Self) -> int:
+        """Return the size of each output sample."""
+        return self.feed_forward.out_features
 
     def forward(
         self: Self,
@@ -674,6 +814,16 @@ class RoutedFeedForward(Module):
                     f"({self.dispatched_feed_forward.dispatcher.num_groups})."
                 )
 
+        @property
+        def in_features(self: Self) -> int:
+            """Return the size of each input sample."""
+            return self.router.gate_proj.in_features
+
+        @property
+        def out_features(self: Self) -> int:
+            """Return the size of each output sample."""
+            return self.dispatched_feed_forward.out_features
+
     def __init__(self: Self, config: RoutedFeedForward.Config) -> None:
         """
         Initialize the routed feed-forward network from its config.
@@ -685,6 +835,16 @@ class RoutedFeedForward(Module):
         super().__init__()
         self.router = config.router.build()
         self.dispatched_feed_forward = config.dispatched_feed_forward.build()
+
+    @property
+    def in_features(self: Self) -> int:
+        """Return the size of each input sample."""
+        return self.router.gate_proj.in_features
+
+    @property
+    def out_features(self: Self) -> int:
+        """Return the size of each output sample."""
+        return self.dispatched_feed_forward.out_features
 
     def forward(self: Self, input: torch.Tensor) -> torch.Tensor:
         """
