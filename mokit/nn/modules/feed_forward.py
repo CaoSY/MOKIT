@@ -372,7 +372,6 @@ class GroupedFeedForward(GroupedFeedForwardBase):
         input: torch.Tensor,
         *,
         offs: torch.Tensor | None = None,
-        out_dtype: DType | tuple[DType, DType] = None,
     ) -> torch.Tensor:
         """
         Run the forward pass.
@@ -384,23 +383,18 @@ class GroupedFeedForward(GroupedFeedForwardBase):
                 ``None``.
             offs: Optional offsets of shape ``(num_groups,)``. Required for
                 2D input and forbidden for 3D input.
-            out_dtype: Optional output dtype for the projections. A scalar or
-                ``None`` applies to both; a two-element tuple sets ``up_proj``
-                and ``down_proj`` separately. ``None`` follows each
-                projection's input dtype.
 
         Returns:
             The output tensor of shape ``(M, out_features)`` for 2D input, or
             ``(num_groups, M_g, out_features)`` for 3D input. The output dtype
-            is the dtype requested for ``down_proj`` when provided; otherwise
+            is the configured ``down_proj.out_dtype`` when provided; otherwise
             it is the dtype produced by the activation. For 2D input, rows
             past ``offs[-1]`` are left uninitialized; callers must mask or
             discard them.
 
         """
-        up_out_dtype, down_out_dtype = out_dtype if isinstance(out_dtype, tuple) else (out_dtype, out_dtype)
-        hidden = self.activation(self.up_proj(input, offs=offs, out_dtype=up_out_dtype))
-        return self.down_proj(hidden, offs=offs, out_dtype=down_out_dtype)
+        hidden = self.activation(self.up_proj(input, offs=offs))
+        return self.down_proj(hidden, offs=offs)
 
 
 class GatedGroupedFeedForward(GroupedFeedForwardBase):

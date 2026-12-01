@@ -565,14 +565,20 @@ def _build_grouped_feed_forward(
     up_bias: bool = True,
     down_bias: bool = True,
     dtype: DType = None,
+    out_dtype: DType | tuple[DType, DType] = None,
 ) -> GroupedFeedForward:
     """Build a grouped feed-forward network from per-projection configs."""
+    if isinstance(out_dtype, tuple):
+        up_out_dtype, down_out_dtype = out_dtype
+    else:
+        up_out_dtype = down_out_dtype = out_dtype
     up_proj = GroupedLinear.Config(
         num_groups=num_groups,
         in_features=in_features,
         out_features=hidden_features,
         bias=up_bias,
         dtype=dtype,
+        out_dtype=up_out_dtype,
     )
     down_proj = GroupedLinear.Config(
         num_groups=num_groups,
@@ -580,6 +586,7 @@ def _build_grouped_feed_forward(
         out_features=out_features,
         bias=down_bias,
         dtype=dtype,
+        out_dtype=down_out_dtype,
     )
     if activation is None:
         return GroupedFeedForward.Config(up_proj=up_proj, down_proj=down_proj).build()
@@ -885,13 +892,15 @@ def test_grouped_feed_forward_forward_preserves_dtype(
     ],
 )
 def test_grouped_feed_forward_forward_accepts_valid_out_dtype(out_dtype: DType | tuple[DType, DType]) -> None:
-    """Test that a valid out_dtype preserves the output dtype and values."""
-    module = _build_grouped_feed_forward(3, 8, 16, 4, dtype=torch.bfloat16)
+    """Test that a configured out_dtype preserves the output dtype and values."""
+    module = _build_grouped_feed_forward(3, 8, 16, 4, dtype=torch.bfloat16, out_dtype=out_dtype)
+    reference = _build_grouped_feed_forward(3, 8, 16, 4, dtype=torch.bfloat16)
+    reference.load_state_dict(module.state_dict())
     input = torch.randn(10, 8, dtype=torch.bfloat16)
     offs = torch.tensor([2, 5, 10], dtype=torch.int32)
 
-    expected = module(input, offs=offs)
-    output = module(input, offs=offs, out_dtype=out_dtype)
+    output = module(input, offs=offs)
+    expected = reference(input, offs=offs)
 
     assert output.dtype is torch.bfloat16
     torch.testing.assert_close(output, expected)
@@ -908,18 +917,18 @@ def test_grouped_feed_forward_forward_rejects_mismatched_out_dtype(
     out_dtype: DType | tuple[DType, DType],
 ) -> None:
     """
-    Test that a mismatched out_dtype is rejected by the current GEMM kernels.
+    Test that a mismatched configured out_dtype is rejected by the current GEMM kernels.
 
     This is a known constraint of the grouped GEMM kernels. If the constraint
     is relaxed in the future, this test will fail and the parameter should be
     moved to ``test_grouped_feed_forward_forward_accepts_valid_out_dtype``.
     """
-    module = _build_grouped_feed_forward(3, 8, 16, 4, dtype=torch.bfloat16)
+    module = _build_grouped_feed_forward(3, 8, 16, 4, dtype=torch.bfloat16, out_dtype=out_dtype)
     input = torch.randn(10, 8, dtype=torch.bfloat16)
     offs = torch.tensor([2, 5, 10], dtype=torch.int32)
 
     with pytest.raises(RuntimeError, match="output dtype must match"):
-        module(input, offs=offs, out_dtype=out_dtype)
+        module(input, offs=offs)
 
 
 def test_grouped_feed_forward_forward_rejects_wrong_input_width() -> None:
