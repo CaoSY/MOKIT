@@ -18,9 +18,14 @@ from mokit.nn.modules.feed_forward import (
     GatedFeedForward,
     GatedGroupedFeedForward,
     GroupedFeedForward,
+    RoutedFeedForward,
 )
 from mokit.nn.modules.linear import GroupedLinear, Linear
-from mokit.nn.modules.token_routing import LocalTokenDispatcher
+from mokit.nn.modules.token_routing import (
+    LocalTokenDispatcher,
+    TopKGroupSelector,
+    TopKTokenRouter,
+)
 from mokit.types import DType
 
 # ==============================================================================
@@ -1629,3 +1634,98 @@ def test_dispatched_feed_forward_forward_backward_reaches_inputs(device: torch.d
     assert group_scores.grad is not None
     assert module.feed_forward.gate_up_proj.weight.grad is not None
     assert module.feed_forward.down_proj.weight.grad is not None
+
+
+# ==============================================================================
+# RoutedFeedForward
+# ==============================================================================
+
+
+def _build_routed_feed_forward(
+    num_groups: int = 3,
+    in_features: int = 8,
+    hidden_features: int = 16,
+    out_features: int = 4,
+    *,
+    device: torch.device | None = None,
+    router_num_groups: int | None = None,
+) -> RoutedFeedForward:
+    """Build a routed feed-forward network from its config."""
+    router_groups = num_groups if router_num_groups is None else router_num_groups
+    return RoutedFeedForward.Config(
+        router=TopKTokenRouter.Config(
+            gate_proj=Linear.Config(
+                in_features=in_features,
+                out_features=router_groups,
+                device=device,
+            ),
+            selector=TopKGroupSelector.Config(top_k=2, num_groups=router_groups),
+        ),
+        dispatched_feed_forward=DispatchedFeedForward.Config(
+            dispatcher=LocalTokenDispatcher.Config(num_groups=num_groups, stable_permutation=True),
+            feed_forward=GatedGroupedFeedForward.Config(
+                gate_up_proj=GroupedLinear.Config(
+                    num_groups=num_groups,
+                    in_features=in_features,
+                    out_features=2 * hidden_features,
+                    device=device,
+                ),
+                down_proj=GroupedLinear.Config(
+                    num_groups=num_groups,
+                    in_features=hidden_features,
+                    out_features=out_features,
+                    device=device,
+                ),
+            ),
+        ),
+    ).build()
+
+
+def test_routed_feed_forward_binds_its_config() -> None:
+    """Test that the config is bound to RoutedFeedForward."""
+    assert RoutedFeedForward.Config._owner is RoutedFeedForward
+
+
+def test_routed_feed_forward_config_rejects_mismatched_group_counts() -> None:
+    """Test that the router and dispatched feed-forward group counts must agree."""
+    with pytest.raises(ValueError, match="must equal"):
+        _build_routed_feed_forward(num_groups=3, router_num_groups=4)
+
+
+def test_routed_feed_forward_init_builds_modules() -> None:
+    """Test that __init__ builds the router and dispatched feed-forward network."""
+    module = _build_routed_feed_forward()
+
+    assert isinstance(module.router, TopKTokenRouter)
+    assert isinstance(module.dispatched_feed_forward, DispatchedFeedForward)
+    assert module.router.num_groups == 3
+    assert module.dispatched_feed_forward.dispatcher.num_local_groups == 3
+
+
+@pytest.mark.requires_accelerator
+def test_routed_feed_forward_forward_matches_manual_composition(device: torch.device) -> None:
+    """Test that forward routes tokens and then dispatches them through the experts."""
+    module = _build_routed_feed_forward(device=device)
+    input = torch.randn(5, 8, device=device)
+
+    output = module(input)
+
+    group_scores, group_indices = module.router(input)
+    expected = module.dispatched_feed_forward(input, group_scores, group_indices)
+    assert output.shape == (5, 4)
+    assert output.dtype is torch.float32
+    torch.testing.assert_close(output, expected)
+
+
+@pytest.mark.requires_accelerator
+def test_routed_feed_forward_forward_backward_reaches_parameters(device: torch.device) -> None:
+    """Test that forward propagates gradients to the input, router, and experts."""
+    module = _build_routed_feed_forward(device=device)
+    input = torch.randn(5, 8, device=device, requires_grad=True)
+
+    module(input).sum().backward()
+
+    assert input.grad is not None
+    assert module.router.gate_proj.weight.grad is not None
+    assert module.dispatched_feed_forward.feed_forward.gate_up_proj.weight.grad is not None
+    assert module.dispatched_feed_forward.feed_forward.down_proj.weight.grad is not None
