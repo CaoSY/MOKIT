@@ -272,6 +272,11 @@ class TopKTokenRouter(Module):
                     f"selector.num_groups ({self.selector.num_groups})."
                 )
 
+        @property
+        def num_groups(self: Self) -> int:
+            """Return the number of groups, taken from the gate projection width."""
+            return self.gate_proj.out_features
+
     def __init__(self: Self, config: TopKTokenRouter.Config) -> None:
         """
         Initialize the top-k token router from its config.
