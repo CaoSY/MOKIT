@@ -6,8 +6,10 @@
 from mokit.nn.modules.activation import PReLU, SiLU
 from mokit.nn.modules.feed_forward import (
     DispatchedFeedForward,
+    DispatchedFeedForwardBase,
     FeedForward,
     FeedForwardBase,
+    GatedDispatchedFeedForward,
     GatedFeedForward,
     GatedGroupedFeedForward,
     GroupedFeedForward,
@@ -28,8 +30,10 @@ from mokit.nn.modules.token_routing import (
 __all__ = [
     "BatchedLinear",
     "DispatchedFeedForward",
+    "DispatchedFeedForwardBase",
     "FeedForward",
     "FeedForwardBase",
+    "GatedDispatchedFeedForward",
     "GatedFeedForward",
     "GatedGroupedFeedForward",
     "GroupedFeedForward",
