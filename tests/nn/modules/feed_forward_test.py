@@ -5,6 +5,8 @@
 
 import math
 from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Self
 
 import pytest
 import torch
@@ -14,6 +16,7 @@ from mokit.core.configurable import Configurable
 from mokit.nn.modules.activation import PReLU, SiLU
 from mokit.nn.modules.feed_forward import (
     DispatchedFeedForward,
+    DispatchedFeedForwardBase,
     FeedForward,
     FeedForwardBase,
     GatedFeedForward,
@@ -26,6 +29,8 @@ from mokit.nn.modules.feed_forward import (
 from mokit.nn.modules.linear import GroupedLinear, Linear
 from mokit.nn.modules.token_routing import (
     LocalTokenDispatcher,
+    TokenDispatcherBase,
+    TokenDispatchState,
     TopKGroupSelector,
     TopKTokenRouter,
 )
@@ -1544,6 +1549,173 @@ def test_gated_grouped_feed_forward_forward_backward_reaches_activation_paramete
 
     assert activation.weight.grad is not None
     assert activation.weight.grad.shape == activation.weight.shape
+
+
+# ==============================================================================
+# DispatchedFeedForwardBase
+# ==============================================================================
+
+
+class _PassThroughDispatcher(TokenDispatcherBase):
+    """A token dispatcher that passes tokens through unchanged."""
+
+    @dataclass(frozen=True, slots=True, kw_only=True)
+    class Config(TokenDispatcherBase.Config["_PassThroughDispatcher"]):
+        """The config of ``_PassThroughDispatcher``."""
+
+        @property
+        def num_local_groups(self: Self) -> int:
+            """Return the number of local groups."""
+            return self.num_groups
+
+    def dispatch(
+        self: Self,
+        tokens: torch.Tensor,
+        group_scores: torch.Tensor,
+        group_indices: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, TokenDispatchState]:
+        """Return flattened tokens and identity dispatch metadata."""
+        _ = group_indices
+        flat_tokens = tokens.reshape(-1, tokens.size(-1))
+        row_count = flat_tokens.size(0)
+        state = TokenDispatchState(
+            group_scores=group_scores.reshape(-1),
+            token_indices=torch.arange(row_count, dtype=torch.int32, device=tokens.device),
+            input_leading_dims=tokens.shape[:-1],
+        )
+        offs = torch.full((self.num_groups,), row_count, dtype=torch.int32, device=tokens.device)
+        return flat_tokens, offs, state
+
+    @property
+    def num_local_groups(self: Self) -> int:
+        """Return the number of local groups."""
+        return self.num_groups
+
+    def combine(self: Self, tokens: torch.Tensor, state: TokenDispatchState) -> torch.Tensor:
+        """Restore the original leading dimensions."""
+        return tokens.reshape(*state.input_leading_dims, tokens.size(-1))
+
+
+class _TestDispatchedFeedForward(DispatchedFeedForwardBase):
+    """A plain grouped dispatched feed-forward used to test the base class."""
+
+    @dataclass(frozen=True, slots=True, kw_only=True)
+    class Config(DispatchedFeedForwardBase.Config["_TestDispatchedFeedForward"]):
+        """The config of ``_TestDispatchedFeedForward``."""
+
+        up_proj: GroupedLinear.Config
+
+        def __post_init__(self: Self) -> None:
+            """Validate the plain projection against the down projection."""
+            super().__post_init__()
+            if self.up_proj.num_groups != self.down_proj.num_groups:
+                raise ValueError
+            if self.up_proj.out_features != self.down_proj.in_features:
+                raise ValueError
+
+        @property
+        def in_features(self: Self) -> int:
+            """Return the size of each input sample."""
+            return self.up_proj.in_features
+
+    def __init__(self: Self, config: _TestDispatchedFeedForward.Config) -> None:
+        """Initialize the test dispatched feed-forward from its config."""
+        super().__init__(config)
+        self.up_proj = config.up_proj.build()
+
+    @property
+    def in_features(self: Self) -> int:
+        """Return the size of each input sample."""
+        return self.up_proj.in_features
+
+    def _hidden_project_then_activate(
+        self: Self,
+        input: torch.Tensor,
+        *,
+        offs: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Project and activate the input before the down projection."""
+        return self.activation(self.up_proj(input, offs=offs))
+
+
+def _build_test_dispatched_feed_forward(
+    *,
+    score_absorption: bool = False,
+    down_bias: bool = False,
+    dispatcher_groups: int = 1,
+    down_groups: int = 1,
+) -> _TestDispatchedFeedForward:
+    """Build the test dispatched feed-forward from its config."""
+    return _TestDispatchedFeedForward.Config(
+        dispatcher=_PassThroughDispatcher.Config(num_groups=dispatcher_groups),
+        activation=SiLU.Config(),
+        up_proj=GroupedLinear.Config(num_groups=down_groups, in_features=8, out_features=16),
+        down_proj=GroupedLinear.Config(
+            num_groups=down_groups,
+            in_features=16,
+            out_features=4,
+            bias=down_bias,
+        ),
+        score_absorption=score_absorption,
+    ).build()
+
+
+def test_dispatched_feed_forward_base_rejects_mismatched_local_groups() -> None:
+    """Test that the dispatcher's local groups must match the down projection."""
+    with pytest.raises(ValueError, match="num_local_groups"):
+        _build_test_dispatched_feed_forward(dispatcher_groups=2, down_groups=1)
+
+
+def test_dispatched_feed_forward_base_rejects_absorption_with_down_bias() -> None:
+    """Test that score absorption requires a bias-free down projection."""
+    with pytest.raises(ValueError, match="score_absorption"):
+        _build_test_dispatched_feed_forward(score_absorption=True, down_bias=True)
+
+
+def test_dispatched_feed_forward_base_init_builds_modules() -> None:
+    """Test that __init__ builds the dispatcher, projections, and activation."""
+    module = _build_test_dispatched_feed_forward()
+
+    assert isinstance(module.dispatcher, _PassThroughDispatcher)
+    assert isinstance(module.up_proj, GroupedLinear)
+    assert isinstance(module.down_proj, GroupedLinear)
+    assert isinstance(module.activation, SiLU)
+    assert module.in_features == 8
+    assert module.out_features == 4
+    assert module.score_absorption is False
+
+
+def test_dispatched_feed_forward_base_forward_applies_scores_after_down() -> None:
+    """Test that non-absorbed forward weights the down-projection output."""
+    module = _build_test_dispatched_feed_forward(down_bias=True)
+    tokens = torch.randn(4, 8)
+    group_scores = torch.tensor([[0.5], [0.25], [1.0], [0.0]])
+    group_indices = torch.zeros(4, 1, dtype=torch.int64)
+
+    output = module(tokens, group_scores, group_indices)
+
+    dispatched, offs, state = module.dispatcher.dispatch(tokens, group_scores, group_indices)
+    hidden = module._hidden_project_then_activate(dispatched, offs=offs)
+    expected = module.down_proj(hidden, offs=offs)
+    expected = (expected * state.group_scores.unsqueeze(-1)).to(expected.dtype)
+    assert output.shape == (4, 4)
+    torch.testing.assert_close(output, expected)
+
+
+def test_dispatched_feed_forward_base_score_absorption_matches_post_weighting() -> None:
+    """Test that absorbed and post-down weighting produce the same result."""
+    plain = _build_test_dispatched_feed_forward(score_absorption=False)
+    absorbed = _build_test_dispatched_feed_forward(score_absorption=True)
+    absorbed.load_state_dict(plain.state_dict())
+    tokens = torch.randn(4, 8)
+    group_scores = torch.tensor([[0.5], [0.25], [1.0], [0.0]])
+    group_indices = torch.zeros(4, 1, dtype=torch.int64)
+
+    plain_output = plain(tokens, group_scores, group_indices)
+    absorbed_output = absorbed(tokens, group_scores, group_indices)
+
+    assert absorbed_output.shape == (4, 4)
+    torch.testing.assert_close(absorbed_output, plain_output)
 
 
 # ==============================================================================

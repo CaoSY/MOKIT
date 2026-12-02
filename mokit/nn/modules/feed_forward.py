@@ -668,6 +668,152 @@ class GatedGroupedFeedForward(GroupedFeedForwardBase):
         return self.down_proj(self.activation(gate) * up, offs=offs)
 
 
+class DispatchedFeedForwardBase(Module, abc.ABC):
+    """
+    The base class for dispatched feed-forward networks.
+
+    The dispatcher gathers routed tokens by group, the subclass projects each
+    group to a hidden state, and ``down_proj`` produces the expert outputs.
+    Routing scores are applied before or after ``down_proj`` depending on
+    ``score_absorption``.
+
+    Args:
+        config: The config of the dispatched feed-forward network.
+
+    Attributes:
+        in_features: Size of each input sample.
+        out_features: Size of each output sample.
+        dispatcher: The token dispatcher.
+        activation: The activation applied to the hidden projection.
+        down_proj: The grouped output projection.
+        score_absorption: Whether routing scores are applied before ``down_proj``.
+
+    """
+
+    @dataclass(frozen=True, slots=True, kw_only=True)
+    class Config[OwnerType: DispatchedFeedForwardBase](Configurable.Config[OwnerType], abc.ABC):
+        """
+        The base config of ``DispatchedFeedForwardBase``.
+
+        Attributes:
+            dispatcher: The token dispatcher config.
+            activation: The activation applied to the hidden projection.
+            down_proj: The grouped output projection. Its bias must be disabled
+                when ``score_absorption`` is enabled.
+            score_absorption: Whether to apply routing scores before
+                ``down_proj`` instead of after it. Defaults to ``False``.
+
+        Raises:
+            ValueError: If either of the following holds:
+                - ``dispatcher.num_local_groups`` does not equal
+                  ``down_proj.num_groups``;
+                - ``score_absorption`` is enabled while ``down_proj.bias`` is
+                  enabled.
+
+        """
+
+        dispatcher: TokenDispatcherBase.Config
+        activation: Module.Config
+        down_proj: GroupedLinear.Config
+        score_absorption: bool = False
+
+        def __post_init__(self: Self) -> None:
+            """Validate the dispatcher and down-projection configuration."""
+            if self.dispatcher.num_local_groups != self.down_proj.num_groups:
+                raise ValueError(
+                    f"dispatcher.num_local_groups ({self.dispatcher.num_local_groups}) must equal "
+                    f"down_proj.num_groups ({self.down_proj.num_groups})."
+                )
+
+            if self.score_absorption is True and self.down_proj.bias is True:
+                raise ValueError("score_absorption=True requires down_proj.bias=False.")
+
+        @property
+        @abc.abstractmethod
+        def in_features(self: Self) -> int:
+            """Return the size of each input sample."""
+
+        @property
+        def out_features(self: Self) -> int:
+            """Return the size of each output sample."""
+            return self.down_proj.out_features
+
+    def __init__(self: Self, config: DispatchedFeedForwardBase.Config) -> None:
+        """
+        Initialize the dispatched feed-forward network from its config.
+
+        Args:
+            config: The config of this network.
+
+        """
+        super().__init__()
+        self.dispatcher = config.dispatcher.build()
+        self.activation = config.activation.build()
+        self.down_proj = config.down_proj.build()
+        self.score_absorption = config.score_absorption
+
+    @property
+    @abc.abstractmethod
+    def in_features(self: Self) -> int:
+        """Return the size of each input sample."""
+
+    @property
+    def out_features(self: Self) -> int:
+        """Return the size of each output sample."""
+        return self.down_proj.out_features
+
+    @abc.abstractmethod
+    def _hidden_project_then_activate(
+        self: Self,
+        input: torch.Tensor,
+        *,
+        offs: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """
+        Project and activate dispatched rows into the hidden state before ``down_proj``.
+
+        Args:
+            input: Dispatched rows of shape ``(N, in_features)``.
+            offs: Optional grouped offsets.
+
+        Returns:
+            The hidden state of shape ``(N, hidden_features)``.
+
+        """
+
+    def forward(
+        self: Self,
+        tokens: torch.Tensor,
+        group_scores: torch.Tensor,
+        group_indices: torch.Tensor,
+    ) -> torch.Tensor:
+        """
+        Dispatch, transform, and combine routed tokens.
+
+        Args:
+            tokens: Token tensor of shape ``(*, in_features)``.
+            group_scores: Selected group scores of shape ``(*, k)``.
+            group_indices: Selected group indices of shape ``(*, k)``.
+
+        Returns:
+            The combined tensor of shape ``(*, out_features)``.
+
+        """
+        dispatched_tokens, offs, dispatch_state = self.dispatcher.dispatch(tokens, group_scores, group_indices)
+        hidden_tokens = self._hidden_project_then_activate(dispatched_tokens, offs=offs)
+
+        if self.score_absorption is True:
+            hidden_tokens = (hidden_tokens * dispatch_state.group_scores.unsqueeze(-1)).to(hidden_tokens.dtype)
+
+        output_tokens = self.down_proj(hidden_tokens, offs=offs)
+
+        if self.score_absorption is False:
+            output_tokens = (output_tokens * dispatch_state.group_scores.unsqueeze(-1)).to(output_tokens.dtype)
+
+        combine_tokens = self.dispatcher.combine(output_tokens, dispatch_state)
+        return combine_tokens
+
+
 class DispatchedFeedForward(Module):
     """
     A dispatched feed-forward network.
