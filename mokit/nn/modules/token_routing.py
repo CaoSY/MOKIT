@@ -208,8 +208,8 @@ class TopKTokenRouter(Module):
     The router projects tokens through a gate, computes scores, selects the top-k
     groups, normalizes the selected scores, and returns the ``topk_scores`` and
     ``topk_indices``. The default normalization is a no-op. ``topk_scores`` serve
-    as the weighting scores for the combine stage. Scoring, selection, and
-    normalization are separate modules.
+    as the weighting scores for the dispatched feed-forward weighting step.
+    Scoring, selection, and normalization are separate modules.
 
     Args:
         config: The config of ``TopKTokenRouter``.
