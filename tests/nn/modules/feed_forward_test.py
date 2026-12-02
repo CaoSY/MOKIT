@@ -19,6 +19,7 @@ from mokit.nn.modules.feed_forward import (
     DispatchedFeedForwardBase,
     FeedForward,
     FeedForwardBase,
+    GatedDispatchedFeedForward,
     GatedFeedForward,
     GatedGroupedFeedForward,
     GroupedFeedForward,
@@ -1858,6 +1859,117 @@ def test_dispatched_feed_forward_forward_backward_reaches_parameters(score_absor
     assert tokens.grad is not None
     assert group_scores.grad is not None
     assert module.up_proj.weight.grad is not None
+    assert module.down_proj.weight.grad is not None
+
+
+# ==============================================================================
+# GatedDispatchedFeedForward
+# ==============================================================================
+
+
+def _build_test_gated_dispatched_feed_forward(
+    *,
+    score_absorption: bool = False,
+    down_bias: bool = False,
+) -> GatedDispatchedFeedForward:
+    """Build a gated dispatched feed-forward with a pass-through dispatcher."""
+    return GatedDispatchedFeedForward.Config(
+        dispatcher=_PassThroughDispatcher.Config(num_groups=1),
+        activation=SiLU.Config(),
+        gate_up_proj=GroupedLinear.Config(num_groups=1, in_features=8, out_features=32),
+        down_proj=GroupedLinear.Config(num_groups=1, in_features=16, out_features=4, bias=down_bias),
+        score_absorption=score_absorption,
+    ).build()
+
+
+def test_gated_dispatched_feed_forward_binds_its_config() -> None:
+    """Test that the config is bound to GatedDispatchedFeedForward."""
+    assert GatedDispatchedFeedForward.Config._owner is GatedDispatchedFeedForward
+
+
+def test_gated_dispatched_feed_forward_config_rejects_mismatched_group_counts() -> None:
+    """Test that the dispatcher and fused projection group counts must agree."""
+    with pytest.raises(ValueError, match=r"gate_up_proj\.num_groups"):
+        GatedDispatchedFeedForward.Config(
+            dispatcher=LocalTokenDispatcher.Config(num_groups=3),
+            activation=SiLU.Config(),
+            gate_up_proj=GroupedLinear.Config(num_groups=4, in_features=8, out_features=32),
+            down_proj=GroupedLinear.Config(num_groups=3, in_features=16, out_features=4),
+        )
+
+
+def test_gated_dispatched_feed_forward_config_rejects_mismatched_hidden_width() -> None:
+    """Test that the fused projection must emit twice the down-projection width."""
+    with pytest.raises(ValueError, match=r"twice down_proj\.in_features"):
+        GatedDispatchedFeedForward.Config(
+            dispatcher=LocalTokenDispatcher.Config(num_groups=3),
+            activation=SiLU.Config(),
+            gate_up_proj=GroupedLinear.Config(num_groups=3, in_features=8, out_features=30),
+            down_proj=GroupedLinear.Config(num_groups=3, in_features=16, out_features=4),
+        )
+
+
+def test_gated_dispatched_feed_forward_init_builds_modules() -> None:
+    """Test that __init__ builds the dispatcher, activation, and projections."""
+    module = _build_test_gated_dispatched_feed_forward()
+
+    assert isinstance(module.dispatcher, _PassThroughDispatcher)
+    assert isinstance(module.activation, SiLU)
+    assert isinstance(module.gate_up_proj, GroupedLinear)
+    assert isinstance(module.down_proj, GroupedLinear)
+    assert module.in_features == 8
+    assert module.out_features == 4
+
+
+def test_gated_dispatched_feed_forward_forward_applies_scores_after_down() -> None:
+    """Test that non-absorbed forward weights the down-projection output."""
+    module = _build_test_gated_dispatched_feed_forward(down_bias=True)
+    tokens = torch.randn(4, 8)
+    group_scores = torch.tensor([[0.5], [0.25], [1.0], [0.0]])
+    group_indices = torch.zeros(4, 1, dtype=torch.int64)
+
+    output = module(tokens, group_scores, group_indices)
+
+    dispatched, offs, state = module.dispatcher.dispatch(tokens, group_scores, group_indices)
+    hidden = module._hidden_project_then_activate(dispatched, offs=offs)
+    expected = module.down_proj(hidden, offs=offs)
+    expected = (expected * state.group_scores.unsqueeze(-1)).to(expected.dtype)
+    assert output.shape == (4, 4)
+    torch.testing.assert_close(output, expected)
+
+
+def test_gated_dispatched_feed_forward_score_absorption_matches_post_weighting() -> None:
+    """Test that absorbed and post-down weighting produce the same result."""
+    plain = _build_test_gated_dispatched_feed_forward(score_absorption=False)
+    absorbed = _build_test_gated_dispatched_feed_forward(score_absorption=True)
+    absorbed.load_state_dict(plain.state_dict())
+    tokens = torch.randn(4, 8)
+    group_scores = torch.tensor([[0.5], [0.25], [1.0], [0.0]])
+    group_indices = torch.zeros(4, 1, dtype=torch.int64)
+
+    plain_output = plain(tokens, group_scores, group_indices)
+    absorbed_output = absorbed(tokens, group_scores, group_indices)
+
+    assert absorbed_output.shape == (4, 4)
+    torch.testing.assert_close(absorbed_output, plain_output)
+
+
+@pytest.mark.parametrize("score_absorption", [False, True], ids=["post_down", "absorbed"])
+def test_gated_dispatched_feed_forward_forward_backward_reaches_parameters(
+    score_absorption: bool,
+) -> None:
+    """Test that forward propagates gradients to inputs and projections."""
+    module = _build_test_gated_dispatched_feed_forward(score_absorption=score_absorption)
+    tokens = torch.randn(4, 8, requires_grad=True)
+    group_scores = torch.tensor([[0.5], [0.25], [1.0], [0.0]], requires_grad=True)
+    group_indices = torch.zeros(4, 1, dtype=torch.int64)
+
+    output = module(tokens, group_scores, group_indices)
+    output.backward(torch.ones_like(output))
+
+    assert tokens.grad is not None
+    assert group_scores.grad is not None
+    assert module.gate_up_proj.weight.grad is not None
     assert module.down_proj.weight.grad is not None
 
 

@@ -773,11 +773,11 @@ class DispatchedFeedForwardBase(Module, abc.ABC):
         Project and activate dispatched rows into the hidden state before ``down_proj``.
 
         Args:
-            input: Dispatched rows of shape ``(N, in_features)``.
+            input: Dispatched rows of shape ``(*, in_features)``.
             offs: Optional grouped offsets.
 
         Returns:
-            The hidden state of shape ``(N, hidden_features)``.
+            The hidden state of shape ``(*, hidden_features)``.
 
         """
 
@@ -905,14 +905,118 @@ class DispatchedFeedForward(DispatchedFeedForwardBase):
         Project and activate dispatched rows into the hidden state.
 
         Args:
-            input: Dispatched rows of shape ``(N, in_features)``.
+            input: Dispatched rows of shape ``(*, in_features)``.
             offs: Optional grouped offsets.
 
         Returns:
-            The hidden state of shape ``(N, hidden_features)``.
+            The hidden state of shape ``(*, hidden_features)``.
 
         """
         return self.activation(self.up_proj(input, offs=offs))
+
+
+class GatedDispatchedFeedForward(DispatchedFeedForwardBase):
+    """
+    A dispatched feed-forward network with a gated grouped projection.
+
+    The dispatcher gathers routed tokens by group, ``gate_up_proj`` and the
+    activation produce the hidden state as ``activation(gate) * up``, and
+    ``down_proj`` produces the final outputs. Routing scores are applied before
+    or after ``down_proj`` depending on ``score_absorption``.
+
+    Args:
+        config: The config of ``GatedDispatchedFeedForward``.
+
+    Attributes:
+        in_features: Size of each input sample.
+        out_features: Size of each output sample.
+        dispatcher: The token dispatcher.
+        activation: The activation applied to the gate half.
+        gate_up_proj: The fused projection from the input width to twice the
+            hidden width.
+        down_proj: The grouped output projection.
+        score_absorption: Whether routing scores are applied before ``down_proj``.
+
+    """
+
+    @dataclass(frozen=True, slots=True, kw_only=True)
+    class Config(DispatchedFeedForwardBase.Config["GatedDispatchedFeedForward"]):
+        """
+        The config of ``GatedDispatchedFeedForward``.
+
+        It inherits ``dispatcher``, ``activation``, ``down_proj``, and
+        ``score_absorption`` from ``DispatchedFeedForwardBase.Config``.
+
+        Attributes:
+            gate_up_proj: The fused projection from the input width to twice
+                the hidden width.
+
+        Raises:
+            ValueError: If either of the following holds:
+                - ``dispatcher.num_local_groups`` does not equal
+                  ``gate_up_proj.num_groups``;
+                - ``gate_up_proj.out_features`` does not equal twice
+                  ``down_proj.in_features``.
+
+        """
+
+        gate_up_proj: GroupedLinear.Config
+
+        def __post_init__(self: Self) -> None:
+            """Validate the gated projection against the dispatcher and down projection."""
+            super().__post_init__()
+            if self.dispatcher.num_local_groups != self.gate_up_proj.num_groups:
+                raise ValueError(
+                    f"dispatcher.num_local_groups ({self.dispatcher.num_local_groups}) must equal "
+                    f"gate_up_proj.num_groups ({self.gate_up_proj.num_groups})."
+                )
+
+            if self.gate_up_proj.out_features != 2 * self.down_proj.in_features:
+                raise ValueError(
+                    f"gate_up_proj.out_features ({self.gate_up_proj.out_features}) must equal "
+                    f"twice down_proj.in_features ({self.down_proj.in_features})."
+                )
+
+        @property
+        def in_features(self: Self) -> int:
+            """Return the size of each input sample."""
+            return self.gate_up_proj.in_features
+
+    def __init__(self: Self, config: GatedDispatchedFeedForward.Config) -> None:
+        """
+        Initialize the gated dispatched feed-forward network from its config.
+
+        Args:
+            config: The config of ``GatedDispatchedFeedForward``.
+
+        """
+        super().__init__(config)
+        self.gate_up_proj = config.gate_up_proj.build()
+
+    @property
+    def in_features(self: Self) -> int:
+        """Return the size of each input sample."""
+        return self.gate_up_proj.in_features
+
+    def _hidden_project_then_activate(
+        self: Self,
+        input: torch.Tensor,
+        *,
+        offs: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """
+        Project and activate dispatched rows into the hidden state.
+
+        Args:
+            input: Dispatched rows of shape ``(*, in_features)``.
+            offs: Optional grouped offsets.
+
+        Returns:
+            The hidden state of shape ``(*, hidden_features)``.
+
+        """
+        gate, up = self.gate_up_proj(input, offs=offs).tensor_split(2, dim=-1)
+        return self.activation(gate) * up
 
 
 class RoutedFeedForward(Module):
