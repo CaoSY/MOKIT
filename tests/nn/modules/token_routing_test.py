@@ -848,15 +848,13 @@ def test_local_token_dispatcher_dispatch_supports_sort_dtype_boundary(
 
 
 def _combine_reference(
-    group_scores: torch.Tensor,
     tokens: torch.Tensor,
     token_indices: torch.Tensor,
     input_leading_dims: torch.Size,
 ) -> torch.Tensor:
-    """Compute the expected weighted reduction with index_add."""
-    weighted_tokens = (group_scores.unsqueeze(-1) * tokens).to(tokens.dtype)
-    reduced_tokens = weighted_tokens.new_zeros((input_leading_dims.numel(), tokens.size(-1)))
-    reduced_tokens.index_add_(0, token_indices.to(torch.int64), weighted_tokens)
+    """Compute the expected reduction with index_add."""
+    reduced_tokens = tokens.new_zeros((input_leading_dims.numel(), tokens.size(-1)))
+    reduced_tokens.index_add_(0, token_indices.to(torch.int64), tokens)
     return reduced_tokens.reshape(*input_leading_dims, tokens.size(-1))
 
 
@@ -868,7 +866,7 @@ def test_local_token_dispatcher_combine_matches_reference(
     input_leading_dims: torch.Size,
     device: torch.device,
 ) -> None:
-    """Test that combine weights and sums group outputs in token order."""
+    """Test that combine sums group outputs in token order."""
     dispatcher = _build_dispatcher(stable_permutation=True)
     token_indices = torch.tensor([0, 2, 1, 3, 0, 2, 3, 1], dtype=torch.int32, device=device)
     group_scores = torch.rand(token_indices.numel(), device=device)
@@ -881,13 +879,13 @@ def test_local_token_dispatcher_combine_matches_reference(
 
     combined = dispatcher.combine(group_tokens, state)
 
-    expected = _combine_reference(group_scores, group_tokens, token_indices, input_leading_dims)
+    expected = _combine_reference(group_tokens, token_indices, input_leading_dims)
     assert combined.shape == (*input_leading_dims, 3)
     torch.testing.assert_close(combined, expected)
 
 
 def test_local_token_dispatcher_combine_sums_multiple_routes(device: torch.device) -> None:
-    """Test that routes for the same token are summed after weighting."""
+    """Test that routes for the same token are summed."""
     dispatcher = _build_dispatcher(1, stable_permutation=True)
     state = TokenDispatchState(
         group_scores=torch.tensor([0.5, 0.25], device=device),
@@ -898,7 +896,7 @@ def test_local_token_dispatcher_combine_sums_multiple_routes(device: torch.devic
 
     combined = dispatcher.combine(group_tokens, state)
 
-    assert torch.equal(combined, torch.tensor([[2.0]], device=device))
+    assert torch.equal(combined, torch.tensor([[6.0]], device=device))
 
 
 def test_local_token_dispatcher_combine_preserves_group_output_dtype(device: torch.device) -> None:
@@ -915,7 +913,7 @@ def test_local_token_dispatcher_combine_preserves_group_output_dtype(device: tor
 
     combined = dispatcher.combine(group_tokens, state)
 
-    expected = _combine_reference(group_scores, group_tokens, token_indices, state.input_leading_dims)
+    expected = _combine_reference(group_tokens, token_indices, state.input_leading_dims)
     assert combined.dtype is torch.bfloat16
     torch.testing.assert_close(combined, expected)
 
@@ -942,8 +940,8 @@ def test_local_token_dispatcher_combine_handles_empty_tokens(device: torch.devic
 
 
 @pytest.mark.requires_accelerator
-def test_local_token_dispatcher_round_trip_matches_weighted_sum(device: torch.device) -> None:
-    """Test that combining dispatched group outputs reproduces the weighted sum."""
+def test_local_token_dispatcher_round_trip_matches_sum(device: torch.device) -> None:
+    """Test that combining dispatched group outputs reproduces the plain sum."""
     dispatcher = _build_dispatcher(stable_permutation=True)
     tokens, group_scores, group_indices = _dispatch_inputs(device, (4,))
     dispatched, _, state = dispatcher.dispatch(tokens, group_scores, group_indices)
@@ -951,9 +949,8 @@ def test_local_token_dispatcher_round_trip_matches_weighted_sum(device: torch.de
 
     combined = dispatcher.combine(group_outputs, state)
 
-    weighted_tokens = state.group_scores.unsqueeze(-1) * group_outputs
     expected = torch.zeros(tokens.size(0), 2, device=device)
-    expected.index_add_(0, state.token_indices.to(torch.int64), weighted_tokens)
+    expected.index_add_(0, state.token_indices.to(torch.int64), group_outputs)
     assert combined.shape == (tokens.size(0), 2)
     torch.testing.assert_close(combined, expected)
 

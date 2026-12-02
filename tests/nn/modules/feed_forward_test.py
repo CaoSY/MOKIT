@@ -5,6 +5,8 @@
 
 import math
 from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Self
 
 import pytest
 import torch
@@ -14,8 +16,10 @@ from mokit.core.configurable import Configurable
 from mokit.nn.modules.activation import PReLU, SiLU
 from mokit.nn.modules.feed_forward import (
     DispatchedFeedForward,
+    DispatchedFeedForwardBase,
     FeedForward,
     FeedForwardBase,
+    GatedDispatchedFeedForward,
     GatedFeedForward,
     GatedGroupedFeedForward,
     GroupedFeedForward,
@@ -26,6 +30,8 @@ from mokit.nn.modules.feed_forward import (
 from mokit.nn.modules.linear import GroupedLinear, Linear
 from mokit.nn.modules.token_routing import (
     LocalTokenDispatcher,
+    TokenDispatcherBase,
+    TokenDispatchState,
     TopKGroupSelector,
     TopKTokenRouter,
 )
@@ -1547,6 +1553,184 @@ def test_gated_grouped_feed_forward_forward_backward_reaches_activation_paramete
 
 
 # ==============================================================================
+# DispatchedFeedForwardBase
+# ==============================================================================
+
+
+class _PassThroughDispatcher(TokenDispatcherBase):
+    """A token dispatcher that passes tokens through unchanged."""
+
+    @dataclass(frozen=True, slots=True, kw_only=True)
+    class Config(TokenDispatcherBase.Config["_PassThroughDispatcher"]):
+        """The config of ``_PassThroughDispatcher``."""
+
+        @property
+        def num_local_groups(self: Self) -> int:
+            """Return the number of local groups."""
+            return self.num_groups
+
+    def dispatch(
+        self: Self,
+        tokens: torch.Tensor,
+        group_scores: torch.Tensor,
+        group_indices: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, TokenDispatchState]:
+        """Return flattened tokens and identity dispatch metadata."""
+        _ = group_indices
+        flat_tokens = tokens.reshape(-1, tokens.size(-1))
+        row_count = flat_tokens.size(0)
+        state = TokenDispatchState(
+            group_scores=group_scores.reshape(-1),
+            token_indices=torch.arange(row_count, dtype=torch.int32, device=tokens.device),
+            input_leading_dims=tokens.shape[:-1],
+        )
+        offs = torch.full((self.num_groups,), row_count, dtype=torch.int32, device=tokens.device)
+        return flat_tokens, offs, state
+
+    @property
+    def num_local_groups(self: Self) -> int:
+        """Return the number of local groups."""
+        return self.num_groups
+
+    def combine(self: Self, tokens: torch.Tensor, state: TokenDispatchState) -> torch.Tensor:
+        """Restore the original leading dimensions."""
+        return tokens.reshape(*state.input_leading_dims, tokens.size(-1))
+
+
+class _TestDispatchedFeedForward(DispatchedFeedForwardBase):
+    """A plain grouped dispatched feed-forward used to test the base class."""
+
+    @dataclass(frozen=True, slots=True, kw_only=True)
+    class Config(DispatchedFeedForwardBase.Config["_TestDispatchedFeedForward"]):
+        """The config of ``_TestDispatchedFeedForward``."""
+
+        up_proj: GroupedLinear.Config
+
+        def __post_init__(self: Self) -> None:
+            """Validate the plain projection against the down projection."""
+            super().__post_init__()
+            if self.up_proj.num_groups != self.down_proj.num_groups:
+                raise ValueError
+            if self.up_proj.out_features != self.down_proj.in_features:
+                raise ValueError
+
+        @property
+        def in_features(self: Self) -> int:
+            """Return the size of each input sample."""
+            return self.up_proj.in_features
+
+    def __init__(self: Self, config: _TestDispatchedFeedForward.Config) -> None:
+        """Initialize the test dispatched feed-forward from its config."""
+        super().__init__(config)
+        self.up_proj = config.up_proj.build()
+
+    @property
+    def in_features(self: Self) -> int:
+        """Return the size of each input sample."""
+        return self.up_proj.in_features
+
+    def _hidden_project_then_activate(
+        self: Self,
+        input: torch.Tensor,
+        *,
+        offs: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Project and activate the input before the down projection."""
+        return self.activation(self.up_proj(input, offs=offs))
+
+
+def _build_base_test_dispatched_feed_forward(
+    *,
+    score_absorption: bool = False,
+    down_bias: bool = False,
+    dispatcher_groups: int = 1,
+    down_groups: int = 1,
+) -> _TestDispatchedFeedForward:
+    """Build the test dispatched feed-forward from its config."""
+    return _TestDispatchedFeedForward.Config(
+        dispatcher=_PassThroughDispatcher.Config(num_groups=dispatcher_groups),
+        activation=SiLU.Config(),
+        up_proj=GroupedLinear.Config(num_groups=down_groups, in_features=8, out_features=16),
+        down_proj=GroupedLinear.Config(
+            num_groups=down_groups,
+            in_features=16,
+            out_features=4,
+            bias=down_bias,
+        ),
+        score_absorption=score_absorption,
+    ).build()
+
+
+def test_dispatched_feed_forward_base_rejects_mismatched_local_groups() -> None:
+    """Test that the dispatcher's local groups must match the down projection."""
+    with pytest.raises(ValueError, match="num_local_groups"):
+        _build_base_test_dispatched_feed_forward(dispatcher_groups=2, down_groups=1)
+
+
+def test_dispatched_feed_forward_base_rejects_absorption_with_down_bias() -> None:
+    """Test that score absorption requires a bias-free down projection."""
+    with pytest.raises(ValueError, match="score_absorption"):
+        _build_base_test_dispatched_feed_forward(score_absorption=True, down_bias=True)
+
+
+def test_dispatched_feed_forward_base_init_builds_modules() -> None:
+    """Test that __init__ builds the dispatcher, projections, and activation."""
+    module = _build_base_test_dispatched_feed_forward()
+
+    assert isinstance(module.dispatcher, _PassThroughDispatcher)
+    assert isinstance(module.up_proj, GroupedLinear)
+    assert isinstance(module.down_proj, GroupedLinear)
+    assert isinstance(module.activation, SiLU)
+    assert module.in_features == 8
+    assert module.out_features == 4
+    assert module.score_absorption is False
+
+
+def test_dispatched_feed_forward_base_config_defaults_to_silu() -> None:
+    """Test that the base config defaults to a SiLU activation."""
+    config = _TestDispatchedFeedForward.Config(
+        dispatcher=_PassThroughDispatcher.Config(num_groups=1),
+        up_proj=GroupedLinear.Config(num_groups=1, in_features=8, out_features=16),
+        down_proj=GroupedLinear.Config(num_groups=1, in_features=16, out_features=4),
+    )
+
+    assert isinstance(config.activation, SiLU.Config)
+
+
+def test_dispatched_feed_forward_base_forward_applies_scores_after_down() -> None:
+    """Test that non-absorbed forward weights the down-projection output."""
+    module = _build_base_test_dispatched_feed_forward(down_bias=True)
+    tokens = torch.randn(4, 8)
+    group_scores = torch.tensor([[0.5], [0.25], [1.0], [0.0]])
+    group_indices = torch.zeros(4, 1, dtype=torch.int64)
+
+    output = module(tokens, group_scores, group_indices)
+
+    dispatched, offs, state = module.dispatcher.dispatch(tokens, group_scores, group_indices)
+    hidden = module._hidden_project_then_activate(dispatched, offs=offs)
+    expected = module.down_proj(hidden, offs=offs)
+    expected = (expected * state.group_scores.unsqueeze(-1)).to(expected.dtype)
+    assert output.shape == (4, 4)
+    torch.testing.assert_close(output, expected)
+
+
+def test_dispatched_feed_forward_base_score_absorption_matches_post_weighting() -> None:
+    """Test that absorbed and post-down weighting produce the same result."""
+    plain = _build_base_test_dispatched_feed_forward(score_absorption=False)
+    absorbed = _build_base_test_dispatched_feed_forward(score_absorption=True)
+    absorbed.load_state_dict(plain.state_dict())
+    tokens = torch.randn(4, 8)
+    group_scores = torch.tensor([[0.5], [0.25], [1.0], [0.0]])
+    group_indices = torch.zeros(4, 1, dtype=torch.int64)
+
+    plain_output = plain(tokens, group_scores, group_indices)
+    absorbed_output = absorbed(tokens, group_scores, group_indices)
+
+    assert absorbed_output.shape == (4, 4)
+    torch.testing.assert_close(absorbed_output, plain_output)
+
+
+# ==============================================================================
 # DispatchedFeedForward
 # ==============================================================================
 
@@ -1558,11 +1742,13 @@ def _build_dispatched_feed_forward_config(
     out_features: int = 4,
     *,
     device: torch.device | None = None,
-) -> DispatchedFeedForward.Config:
+    gated: bool = False,
+) -> DispatchedFeedForwardBase.Config:
     """Build a dispatched feed-forward config."""
-    return DispatchedFeedForward.Config(
-        dispatcher=LocalTokenDispatcher.Config(num_groups=num_groups, stable_permutation=True),
-        feed_forward=GatedGroupedFeedForward.Config(
+    if gated:
+        return GatedDispatchedFeedForward.Config(
+            dispatcher=LocalTokenDispatcher.Config(num_groups=num_groups, stable_permutation=True),
+            activation=SiLU.Config(),
             gate_up_proj=GroupedLinear.Config(
                 num_groups=num_groups,
                 in_features=in_features,
@@ -1575,6 +1761,22 @@ def _build_dispatched_feed_forward_config(
                 out_features=out_features,
                 device=device,
             ),
+        )
+
+    return DispatchedFeedForward.Config(
+        dispatcher=LocalTokenDispatcher.Config(num_groups=num_groups, stable_permutation=True),
+        activation=SiLU.Config(),
+        up_proj=GroupedLinear.Config(
+            num_groups=num_groups,
+            in_features=in_features,
+            out_features=hidden_features,
+            device=device,
+        ),
+        down_proj=GroupedLinear.Config(
+            num_groups=num_groups,
+            in_features=hidden_features,
+            out_features=out_features,
+            device=device,
         ),
     )
 
@@ -1597,64 +1799,208 @@ def _build_dispatched_feed_forward(
     ).build()
 
 
+def _build_test_dispatched_feed_forward(
+    *,
+    score_absorption: bool = False,
+    down_bias: bool = False,
+) -> DispatchedFeedForward:
+    """Build a dispatched feed-forward with a pass-through dispatcher."""
+    return DispatchedFeedForward.Config(
+        dispatcher=_PassThroughDispatcher.Config(num_groups=1),
+        activation=SiLU.Config(),
+        up_proj=GroupedLinear.Config(num_groups=1, in_features=8, out_features=16),
+        down_proj=GroupedLinear.Config(num_groups=1, in_features=16, out_features=4, bias=down_bias),
+        score_absorption=score_absorption,
+    ).build()
+
+
 def test_dispatched_feed_forward_binds_its_config() -> None:
     """Test that the config is bound to DispatchedFeedForward."""
     assert DispatchedFeedForward.Config._owner is DispatchedFeedForward
 
 
 def test_dispatched_feed_forward_config_rejects_mismatched_group_counts() -> None:
-    """Test that the dispatcher and feed-forward group counts must agree."""
-    with pytest.raises(ValueError, match="must equal"):
+    """Test that the dispatcher and up-projection group counts must agree."""
+    with pytest.raises(ValueError, match=r"up_proj\.num_groups"):
         DispatchedFeedForward.Config(
             dispatcher=LocalTokenDispatcher.Config(num_groups=3),
-            feed_forward=GatedGroupedFeedForward.Config(
-                gate_up_proj=GroupedLinear.Config(num_groups=4, in_features=8, out_features=32),
-                down_proj=GroupedLinear.Config(num_groups=4, in_features=16, out_features=4),
-            ),
+            activation=SiLU.Config(),
+            up_proj=GroupedLinear.Config(num_groups=4, in_features=8, out_features=16),
+            down_proj=GroupedLinear.Config(num_groups=3, in_features=16, out_features=4),
         )
 
 
 def test_dispatched_feed_forward_init_builds_modules() -> None:
-    """Test that __init__ builds the dispatcher and grouped feed-forward network."""
-    module = _build_dispatched_feed_forward()
+    """Test that __init__ builds the dispatcher, activation, and projections."""
+    module = _build_test_dispatched_feed_forward()
 
-    assert isinstance(module.dispatcher, LocalTokenDispatcher)
-    assert isinstance(module.feed_forward, GatedGroupedFeedForward)
-    assert module.dispatcher.num_local_groups == 3
-    assert module.feed_forward.num_groups == 3
+    assert isinstance(module.dispatcher, _PassThroughDispatcher)
+    assert isinstance(module.activation, SiLU)
+    assert isinstance(module.up_proj, GroupedLinear)
+    assert isinstance(module.down_proj, GroupedLinear)
+    assert module.in_features == 8
+    assert module.out_features == 4
 
 
-@pytest.mark.requires_accelerator
-def test_dispatched_feed_forward_forward_matches_manual_composition(device: torch.device) -> None:
-    """Test that forward dispatches, transforms, and combines routed tokens."""
-    module = _build_dispatched_feed_forward(device=device)
-    tokens = torch.randn(5, 8, device=device)
-    group_scores = torch.rand(5, 2, device=device)
-    group_indices = torch.tensor([[0, 1], [1, 2], [2, 0], [0, 2], [2, 1]], dtype=torch.int64, device=device)
+def test_dispatched_feed_forward_forward_applies_scores_after_down() -> None:
+    """Test that non-absorbed forward weights the down-projection output."""
+    module = _build_test_dispatched_feed_forward(down_bias=True)
+    tokens = torch.randn(4, 8)
+    group_scores = torch.tensor([[0.5], [0.25], [1.0], [0.0]])
+    group_indices = torch.zeros(4, 1, dtype=torch.int64)
 
     output = module(tokens, group_scores, group_indices)
 
     dispatched, offs, state = module.dispatcher.dispatch(tokens, group_scores, group_indices)
-    transformed = module.feed_forward(dispatched, offs=offs)
-    expected = module.dispatcher.combine(transformed, state)
-    assert output.shape == (5, 4)
+    hidden = module._hidden_project_then_activate(dispatched, offs=offs)
+    expected = module.down_proj(hidden, offs=offs)
+    expected = (expected * state.group_scores.unsqueeze(-1)).to(expected.dtype)
+    assert output.shape == (4, 4)
     torch.testing.assert_close(output, expected)
 
 
-@pytest.mark.requires_accelerator
-def test_dispatched_feed_forward_forward_backward_reaches_inputs(device: torch.device) -> None:
-    """Test that forward propagates gradients to the inputs and feed-forward weights."""
-    module = _build_dispatched_feed_forward(device=device)
-    tokens = torch.randn(5, 8, device=device, requires_grad=True)
-    group_scores = torch.rand(5, 2, device=device, requires_grad=True)
-    group_indices = torch.tensor([[0, 1], [1, 2], [2, 0], [0, 2], [2, 1]], dtype=torch.int64, device=device)
+def test_dispatched_feed_forward_score_absorption_matches_post_weighting() -> None:
+    """Test that absorbed and post-down weighting produce the same result."""
+    plain = _build_test_dispatched_feed_forward(score_absorption=False)
+    absorbed = _build_test_dispatched_feed_forward(score_absorption=True)
+    absorbed.load_state_dict(plain.state_dict())
+    tokens = torch.randn(4, 8)
+    group_scores = torch.tensor([[0.5], [0.25], [1.0], [0.0]])
+    group_indices = torch.zeros(4, 1, dtype=torch.int64)
 
-    module(tokens, group_scores, group_indices).sum().backward()
+    plain_output = plain(tokens, group_scores, group_indices)
+    absorbed_output = absorbed(tokens, group_scores, group_indices)
+
+    assert absorbed_output.shape == (4, 4)
+    torch.testing.assert_close(absorbed_output, plain_output)
+
+
+@pytest.mark.parametrize("score_absorption", [False, True], ids=["post_down", "absorbed"])
+def test_dispatched_feed_forward_forward_backward_reaches_parameters(score_absorption: bool) -> None:
+    """Test that forward propagates gradients to inputs and projections."""
+    module = _build_test_dispatched_feed_forward(score_absorption=score_absorption)
+    tokens = torch.randn(4, 8, requires_grad=True)
+    group_scores = torch.tensor([[0.5], [0.25], [1.0], [0.0]], requires_grad=True)
+    group_indices = torch.zeros(4, 1, dtype=torch.int64)
+
+    output = module(tokens, group_scores, group_indices)
+    output.backward(torch.ones_like(output))
 
     assert tokens.grad is not None
     assert group_scores.grad is not None
-    assert module.feed_forward.gate_up_proj.weight.grad is not None
-    assert module.feed_forward.down_proj.weight.grad is not None
+    assert module.up_proj.weight.grad is not None
+    assert module.down_proj.weight.grad is not None
+
+
+# ==============================================================================
+# GatedDispatchedFeedForward
+# ==============================================================================
+
+
+def _build_test_gated_dispatched_feed_forward(
+    *,
+    score_absorption: bool = False,
+    down_bias: bool = False,
+) -> GatedDispatchedFeedForward:
+    """Build a gated dispatched feed-forward with a pass-through dispatcher."""
+    return GatedDispatchedFeedForward.Config(
+        dispatcher=_PassThroughDispatcher.Config(num_groups=1),
+        activation=SiLU.Config(),
+        gate_up_proj=GroupedLinear.Config(num_groups=1, in_features=8, out_features=32),
+        down_proj=GroupedLinear.Config(num_groups=1, in_features=16, out_features=4, bias=down_bias),
+        score_absorption=score_absorption,
+    ).build()
+
+
+def test_gated_dispatched_feed_forward_binds_its_config() -> None:
+    """Test that the config is bound to GatedDispatchedFeedForward."""
+    assert GatedDispatchedFeedForward.Config._owner is GatedDispatchedFeedForward
+
+
+def test_gated_dispatched_feed_forward_config_rejects_mismatched_group_counts() -> None:
+    """Test that the dispatcher and fused projection group counts must agree."""
+    with pytest.raises(ValueError, match=r"gate_up_proj\.num_groups"):
+        GatedDispatchedFeedForward.Config(
+            dispatcher=LocalTokenDispatcher.Config(num_groups=3),
+            activation=SiLU.Config(),
+            gate_up_proj=GroupedLinear.Config(num_groups=4, in_features=8, out_features=32),
+            down_proj=GroupedLinear.Config(num_groups=3, in_features=16, out_features=4),
+        )
+
+
+def test_gated_dispatched_feed_forward_config_rejects_mismatched_hidden_width() -> None:
+    """Test that the fused projection must emit twice the down-projection width."""
+    with pytest.raises(ValueError, match=r"twice down_proj\.in_features"):
+        GatedDispatchedFeedForward.Config(
+            dispatcher=LocalTokenDispatcher.Config(num_groups=3),
+            activation=SiLU.Config(),
+            gate_up_proj=GroupedLinear.Config(num_groups=3, in_features=8, out_features=30),
+            down_proj=GroupedLinear.Config(num_groups=3, in_features=16, out_features=4),
+        )
+
+
+def test_gated_dispatched_feed_forward_init_builds_modules() -> None:
+    """Test that __init__ builds the dispatcher, activation, and projections."""
+    module = _build_test_gated_dispatched_feed_forward()
+
+    assert isinstance(module.dispatcher, _PassThroughDispatcher)
+    assert isinstance(module.activation, SiLU)
+    assert isinstance(module.gate_up_proj, GroupedLinear)
+    assert isinstance(module.down_proj, GroupedLinear)
+    assert module.in_features == 8
+    assert module.out_features == 4
+
+
+def test_gated_dispatched_feed_forward_forward_applies_scores_after_down() -> None:
+    """Test that non-absorbed forward weights the down-projection output."""
+    module = _build_test_gated_dispatched_feed_forward(down_bias=True)
+    tokens = torch.randn(4, 8)
+    group_scores = torch.tensor([[0.5], [0.25], [1.0], [0.0]])
+    group_indices = torch.zeros(4, 1, dtype=torch.int64)
+
+    output = module(tokens, group_scores, group_indices)
+
+    dispatched, offs, state = module.dispatcher.dispatch(tokens, group_scores, group_indices)
+    hidden = module._hidden_project_then_activate(dispatched, offs=offs)
+    expected = module.down_proj(hidden, offs=offs)
+    expected = (expected * state.group_scores.unsqueeze(-1)).to(expected.dtype)
+    assert output.shape == (4, 4)
+    torch.testing.assert_close(output, expected)
+
+
+def test_gated_dispatched_feed_forward_score_absorption_matches_post_weighting() -> None:
+    """Test that absorbed and post-down weighting produce the same result."""
+    plain = _build_test_gated_dispatched_feed_forward(score_absorption=False)
+    absorbed = _build_test_gated_dispatched_feed_forward(score_absorption=True)
+    absorbed.load_state_dict(plain.state_dict())
+    tokens = torch.randn(4, 8)
+    group_scores = torch.tensor([[0.5], [0.25], [1.0], [0.0]])
+    group_indices = torch.zeros(4, 1, dtype=torch.int64)
+
+    plain_output = plain(tokens, group_scores, group_indices)
+    absorbed_output = absorbed(tokens, group_scores, group_indices)
+
+    assert absorbed_output.shape == (4, 4)
+    torch.testing.assert_close(absorbed_output, plain_output)
+
+
+@pytest.mark.parametrize("score_absorption", [False, True], ids=["post_down", "absorbed"])
+def test_gated_dispatched_feed_forward_forward_backward_reaches_parameters(
+    score_absorption: bool,
+) -> None:
+    """Test that forward propagates gradients to inputs and projections."""
+    module = _build_test_gated_dispatched_feed_forward(score_absorption=score_absorption)
+    tokens = torch.randn(4, 8, requires_grad=True)
+    group_scores = torch.tensor([[0.5], [0.25], [1.0], [0.0]], requires_grad=True)
+    group_indices = torch.zeros(4, 1, dtype=torch.int64)
+
+    output = module(tokens, group_scores, group_indices)
+    output.backward(torch.ones_like(output))
+
+    assert tokens.grad is not None
+    assert group_scores.grad is not None
+    assert module.gate_up_proj.weight.grad is not None
+    assert module.down_proj.weight.grad is not None
 
 
 # ==============================================================================
@@ -1670,6 +2016,7 @@ def _build_routed_feed_forward_config(
     *,
     device: torch.device | None = None,
     router_num_groups: int | None = None,
+    gated_dispatched: bool = False,
 ) -> RoutedFeedForward.Config:
     """Build a routed feed-forward config."""
     router_groups = num_groups if router_num_groups is None else router_num_groups
@@ -1688,6 +2035,7 @@ def _build_routed_feed_forward_config(
             hidden_features,
             out_features,
             device=device,
+            gated=gated_dispatched,
         ),
     )
 
@@ -1700,6 +2048,7 @@ def _build_routed_feed_forward(
     *,
     device: torch.device | None = None,
     router_num_groups: int | None = None,
+    gated_dispatched: bool = False,
 ) -> RoutedFeedForward:
     """Build a routed feed-forward network from its config."""
     return _build_routed_feed_forward_config(
@@ -1709,6 +2058,7 @@ def _build_routed_feed_forward(
         out_features,
         device=device,
         router_num_groups=router_num_groups,
+        gated_dispatched=gated_dispatched,
     ).build()
 
 
@@ -1723,20 +2073,28 @@ def test_routed_feed_forward_config_rejects_mismatched_group_counts() -> None:
         _build_routed_feed_forward(num_groups=3, router_num_groups=4)
 
 
-def test_routed_feed_forward_init_builds_modules() -> None:
+@pytest.mark.parametrize("gated_dispatched", [False, True], ids=["plain", "gated"])
+def test_routed_feed_forward_init_builds_modules(gated_dispatched: bool) -> None:
     """Test that __init__ builds the router and dispatched feed-forward network."""
-    module = _build_routed_feed_forward()
+    module = _build_routed_feed_forward(gated_dispatched=gated_dispatched)
 
     assert isinstance(module.router, TopKTokenRouter)
-    assert isinstance(module.dispatched_feed_forward, DispatchedFeedForward)
+    if gated_dispatched:
+        assert isinstance(module.dispatched_feed_forward, GatedDispatchedFeedForward)
+    else:
+        assert isinstance(module.dispatched_feed_forward, DispatchedFeedForward)
     assert module.router.num_groups == 3
     assert module.dispatched_feed_forward.dispatcher.num_local_groups == 3
 
 
 @pytest.mark.requires_accelerator
-def test_routed_feed_forward_forward_matches_manual_composition(device: torch.device) -> None:
+@pytest.mark.parametrize("gated_dispatched", [False, True], ids=["plain", "gated"])
+def test_routed_feed_forward_forward_matches_manual_composition(
+    gated_dispatched: bool,
+    device: torch.device,
+) -> None:
     """Test that forward routes tokens and then dispatches them through the experts."""
-    module = _build_routed_feed_forward(device=device)
+    module = _build_routed_feed_forward(device=device, gated_dispatched=gated_dispatched)
     input = torch.randn(5, 8, device=device)
 
     output = module(input)
@@ -1749,17 +2107,27 @@ def test_routed_feed_forward_forward_matches_manual_composition(device: torch.de
 
 
 @pytest.mark.requires_accelerator
-def test_routed_feed_forward_forward_backward_reaches_parameters(device: torch.device) -> None:
+@pytest.mark.parametrize("gated_dispatched", [False, True], ids=["plain", "gated"])
+def test_routed_feed_forward_forward_backward_reaches_parameters(
+    gated_dispatched: bool,
+    device: torch.device,
+) -> None:
     """Test that forward propagates gradients to the input, router, and experts."""
-    module = _build_routed_feed_forward(device=device)
+    module = _build_routed_feed_forward(device=device, gated_dispatched=gated_dispatched)
     input = torch.randn(5, 8, device=device, requires_grad=True)
 
-    module(input).sum().backward()
+    output = module(input)
+    output.backward(torch.ones_like(output))
 
+    dispatched = module.dispatched_feed_forward
     assert input.grad is not None
     assert module.router.gate_proj.weight.grad is not None
-    assert module.dispatched_feed_forward.feed_forward.gate_up_proj.weight.grad is not None
-    assert module.dispatched_feed_forward.feed_forward.down_proj.weight.grad is not None
+    assert dispatched.down_proj.weight.grad is not None
+    if isinstance(dispatched, GatedDispatchedFeedForward):
+        assert dispatched.gate_up_proj.weight.grad is not None
+    else:
+        assert isinstance(dispatched, DispatchedFeedForward)
+        assert dispatched.up_proj.weight.grad is not None
 
 
 # ==============================================================================
@@ -1878,7 +2246,7 @@ def test_mixture_of_feed_forwards_forward_with_shared_adds_outputs(device: torch
     output.sum().backward()
     assert input.grad is not None
     assert module.routed_feed_forward.router.gate_proj.weight.grad is not None
-    assert module.routed_feed_forward.dispatched_feed_forward.feed_forward.down_proj.weight.grad is not None
+    assert module.routed_feed_forward.dispatched_feed_forward.down_proj.weight.grad is not None
     assert shared.up_proj.weight.grad is not None
     assert shared.down_proj.weight.grad is not None
 
@@ -1928,14 +2296,26 @@ def test_mixture_of_feed_forwards_forward_with_shared_adds_outputs(device: torch
             id="gated_grouped_feed_forward",
         ),
         pytest.param(_build_dispatched_feed_forward_config(), 8, 4, id="dispatched_feed_forward"),
+        pytest.param(
+            _build_dispatched_feed_forward_config(gated=True),
+            8,
+            4,
+            id="gated_dispatched_feed_forward",
+        ),
         pytest.param(_build_routed_feed_forward_config(), 8, 4, id="routed_feed_forward"),
+        pytest.param(
+            _build_routed_feed_forward_config(gated_dispatched=True),
+            8,
+            4,
+            id="gated_routed_feed_forward",
+        ),
         pytest.param(_build_mixture_of_feed_forwards_config(), 8, 4, id="mixture_of_feed_forwards"),
     ],
 )
 def test_feed_forward_shape_properties(
     config: FeedForwardBase.Config
     | GroupedFeedForwardBase.Config
-    | DispatchedFeedForward.Config
+    | DispatchedFeedForwardBase.Config
     | RoutedFeedForward.Config
     | MixtureOfFeedForwards.Config,
     expected_in_features: int,

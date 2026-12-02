@@ -208,8 +208,8 @@ class TopKTokenRouter(Module):
     The router projects tokens through a gate, computes scores, selects the top-k
     groups, normalizes the selected scores, and returns the ``topk_scores`` and
     ``topk_indices``. The default normalization is a no-op. ``topk_scores`` serve
-    as the weighting scores for the combine stage. Scoring, selection, and
-    normalization are separate modules.
+    as the weighting scores for the dispatched feed-forward weighting step.
+    Scoring, selection, and normalization are separate modules.
 
     Args:
         config: The config of ``TopKTokenRouter``.
@@ -439,8 +439,8 @@ class LocalTokenDispatcher(TokenDispatcherBase):
     A local, dropless token dispatcher.
 
     ``dispatch`` aggregates routed tokens by group and records the state needed
-    to reverse the permutation. ``combine`` weights group outputs by their
-    routing scores and sums them back to token order.
+    to reverse the permutation. ``combine`` sums group outputs back into token
+    order.
 
     Args:
         config: The config of ``LocalTokenDispatcher``.
@@ -573,13 +573,7 @@ class LocalTokenDispatcher(TokenDispatcherBase):
 
     def combine(self: Self, tokens: torch.Tensor, state: TokenDispatchState) -> torch.Tensor:
         """
-        Weight group outputs by their scores and sum them back to token order.
-
-        The element-wise multiplication of the routing scores and the group
-        outputs uses both operands' original dtypes; no extra cast is inserted.
-        The product is then cast to ``tokens.dtype``. The reduction therefore
-        adds ``tokens.dtype`` values, but the intermediate dtype used inside the
-        reduction kernel is unspecified and subject to other controls.
+        Sum group outputs back into token order.
 
         Args:
             tokens: Group outputs in dispatched order, shape ``(N, H_out)``.
@@ -588,20 +582,17 @@ class LocalTokenDispatcher(TokenDispatcherBase):
         Returns:
             The combined tensor of shape ``(*input_leading_dims, H_out)`` and
             dtype ``tokens.dtype``. Each token is the sum of its selected group
-            outputs weighted by the corresponding routing scores.
+            outputs.
 
         """
-        weighted_tokens = state.group_scores.unsqueeze(-1) * tokens
-        weighted_tokens = weighted_tokens.to(tokens.dtype)
-
-        reduced_tokens = weighted_tokens.new_zeros((state.input_leading_dims.numel(), weighted_tokens.size(-1)))
+        reduced_tokens = tokens.new_zeros((state.input_leading_dims.numel(), tokens.size(-1)))
         reduced_tokens.scatter_add_(
             0,
-            state.token_indices.unsqueeze(1).expand(-1, weighted_tokens.size(-1)),
-            weighted_tokens,
+            state.token_indices.unsqueeze(1).expand(-1, tokens.size(-1)),
+            tokens,
         )
 
-        reduced_tokens = reduced_tokens.reshape(*state.input_leading_dims, weighted_tokens.size(-1))
+        reduced_tokens = reduced_tokens.reshape(*state.input_leading_dims, tokens.size(-1))
 
         return reduced_tokens
 
