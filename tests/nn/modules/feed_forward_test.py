@@ -1686,6 +1686,17 @@ def test_dispatched_feed_forward_base_init_builds_modules() -> None:
     assert module.score_absorption is False
 
 
+def test_dispatched_feed_forward_base_config_defaults_to_silu() -> None:
+    """Test that the base config defaults to a SiLU activation."""
+    config = _TestDispatchedFeedForward.Config(
+        dispatcher=_PassThroughDispatcher.Config(num_groups=1),
+        up_proj=GroupedLinear.Config(num_groups=1, in_features=8, out_features=16),
+        down_proj=GroupedLinear.Config(num_groups=1, in_features=16, out_features=4),
+    )
+
+    assert isinstance(config.activation, SiLU.Config)
+
+
 def test_dispatched_feed_forward_base_forward_applies_scores_after_down() -> None:
     """Test that non-absorbed forward weights the down-projection output."""
     module = _build_base_test_dispatched_feed_forward(down_bias=True)

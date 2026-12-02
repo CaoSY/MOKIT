@@ -698,6 +698,7 @@ class DispatchedFeedForwardBase(Module, abc.ABC):
         Attributes:
             dispatcher: The token dispatcher config.
             activation: The activation applied to the hidden projection.
+                Defaults to ``SiLU.Config``.
             down_proj: The grouped output projection. Its bias must be disabled
                 when ``score_absorption`` is enabled.
             score_absorption: Whether to apply routing scores before
@@ -713,7 +714,7 @@ class DispatchedFeedForwardBase(Module, abc.ABC):
         """
 
         dispatcher: TokenDispatcherBase.Config
-        activation: Module.Config
+        activation: Module.Config = field(default_factory=SiLU.Config)
         down_proj: GroupedLinear.Config
         score_absorption: bool = False
 
