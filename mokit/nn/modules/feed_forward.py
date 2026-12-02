@@ -1026,7 +1026,8 @@ class RoutedFeedForward(Module):
 
     The router selects the top-k groups for each token, and the dispatched
     feed-forward network transforms the routed tokens and combines the group
-    outputs back into token order.
+    outputs back into token order. The dispatched network may be plain or gated;
+    both share the same config contract.
 
     Args:
         config: The config of ``RoutedFeedForward``.
@@ -1044,8 +1045,9 @@ class RoutedFeedForward(Module):
 
         Attributes:
             router: The top-k token router config.
-            dispatched_feed_forward: The dispatched feed-forward config. Its
-                dispatcher's ``num_groups`` must equal ``router.num_groups``.
+            dispatched_feed_forward: The dispatched feed-forward config, either
+                plain or gated. Its dispatcher's ``num_groups`` must equal
+                ``router.num_groups``.
 
         Raises:
             ValueError: If ``router.num_groups`` does not equal
@@ -1054,7 +1056,7 @@ class RoutedFeedForward(Module):
         """
 
         router: TopKTokenRouter.Config
-        dispatched_feed_forward: DispatchedFeedForward.Config
+        dispatched_feed_forward: DispatchedFeedForwardBase.Config
 
         def __post_init__(self: Self) -> None:
             """Validate that the router and dispatched feed-forward group counts agree."""

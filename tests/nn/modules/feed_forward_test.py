@@ -1742,8 +1742,27 @@ def _build_dispatched_feed_forward_config(
     out_features: int = 4,
     *,
     device: torch.device | None = None,
-) -> DispatchedFeedForward.Config:
+    gated: bool = False,
+) -> DispatchedFeedForwardBase.Config:
     """Build a dispatched feed-forward config."""
+    if gated:
+        return GatedDispatchedFeedForward.Config(
+            dispatcher=LocalTokenDispatcher.Config(num_groups=num_groups, stable_permutation=True),
+            activation=SiLU.Config(),
+            gate_up_proj=GroupedLinear.Config(
+                num_groups=num_groups,
+                in_features=in_features,
+                out_features=2 * hidden_features,
+                device=device,
+            ),
+            down_proj=GroupedLinear.Config(
+                num_groups=num_groups,
+                in_features=hidden_features,
+                out_features=out_features,
+                device=device,
+            ),
+        )
+
     return DispatchedFeedForward.Config(
         dispatcher=LocalTokenDispatcher.Config(num_groups=num_groups, stable_permutation=True),
         activation=SiLU.Config(),
@@ -1997,6 +2016,7 @@ def _build_routed_feed_forward_config(
     *,
     device: torch.device | None = None,
     router_num_groups: int | None = None,
+    gated_dispatched: bool = False,
 ) -> RoutedFeedForward.Config:
     """Build a routed feed-forward config."""
     router_groups = num_groups if router_num_groups is None else router_num_groups
@@ -2015,6 +2035,7 @@ def _build_routed_feed_forward_config(
             hidden_features,
             out_features,
             device=device,
+            gated=gated_dispatched,
         ),
     )
 
@@ -2027,6 +2048,7 @@ def _build_routed_feed_forward(
     *,
     device: torch.device | None = None,
     router_num_groups: int | None = None,
+    gated_dispatched: bool = False,
 ) -> RoutedFeedForward:
     """Build a routed feed-forward network from its config."""
     return _build_routed_feed_forward_config(
@@ -2036,6 +2058,7 @@ def _build_routed_feed_forward(
         out_features,
         device=device,
         router_num_groups=router_num_groups,
+        gated_dispatched=gated_dispatched,
     ).build()
 
 
@@ -2050,20 +2073,28 @@ def test_routed_feed_forward_config_rejects_mismatched_group_counts() -> None:
         _build_routed_feed_forward(num_groups=3, router_num_groups=4)
 
 
-def test_routed_feed_forward_init_builds_modules() -> None:
+@pytest.mark.parametrize("gated_dispatched", [False, True], ids=["plain", "gated"])
+def test_routed_feed_forward_init_builds_modules(gated_dispatched: bool) -> None:
     """Test that __init__ builds the router and dispatched feed-forward network."""
-    module = _build_routed_feed_forward()
+    module = _build_routed_feed_forward(gated_dispatched=gated_dispatched)
 
     assert isinstance(module.router, TopKTokenRouter)
-    assert isinstance(module.dispatched_feed_forward, DispatchedFeedForward)
+    if gated_dispatched:
+        assert isinstance(module.dispatched_feed_forward, GatedDispatchedFeedForward)
+    else:
+        assert isinstance(module.dispatched_feed_forward, DispatchedFeedForward)
     assert module.router.num_groups == 3
     assert module.dispatched_feed_forward.dispatcher.num_local_groups == 3
 
 
 @pytest.mark.requires_accelerator
-def test_routed_feed_forward_forward_matches_manual_composition(device: torch.device) -> None:
+@pytest.mark.parametrize("gated_dispatched", [False, True], ids=["plain", "gated"])
+def test_routed_feed_forward_forward_matches_manual_composition(
+    gated_dispatched: bool,
+    device: torch.device,
+) -> None:
     """Test that forward routes tokens and then dispatches them through the experts."""
-    module = _build_routed_feed_forward(device=device)
+    module = _build_routed_feed_forward(device=device, gated_dispatched=gated_dispatched)
     input = torch.randn(5, 8, device=device)
 
     output = module(input)
@@ -2076,17 +2107,27 @@ def test_routed_feed_forward_forward_matches_manual_composition(device: torch.de
 
 
 @pytest.mark.requires_accelerator
-def test_routed_feed_forward_forward_backward_reaches_parameters(device: torch.device) -> None:
+@pytest.mark.parametrize("gated_dispatched", [False, True], ids=["plain", "gated"])
+def test_routed_feed_forward_forward_backward_reaches_parameters(
+    gated_dispatched: bool,
+    device: torch.device,
+) -> None:
     """Test that forward propagates gradients to the input, router, and experts."""
-    module = _build_routed_feed_forward(device=device)
+    module = _build_routed_feed_forward(device=device, gated_dispatched=gated_dispatched)
     input = torch.randn(5, 8, device=device, requires_grad=True)
 
-    module(input).sum().backward()
+    output = module(input)
+    output.backward(torch.ones_like(output))
 
+    dispatched = module.dispatched_feed_forward
     assert input.grad is not None
     assert module.router.gate_proj.weight.grad is not None
-    assert module.dispatched_feed_forward.up_proj.weight.grad is not None
-    assert module.dispatched_feed_forward.down_proj.weight.grad is not None
+    assert dispatched.down_proj.weight.grad is not None
+    if isinstance(dispatched, GatedDispatchedFeedForward):
+        assert dispatched.gate_up_proj.weight.grad is not None
+    else:
+        assert isinstance(dispatched, DispatchedFeedForward)
+        assert dispatched.up_proj.weight.grad is not None
 
 
 # ==============================================================================
@@ -2255,14 +2296,26 @@ def test_mixture_of_feed_forwards_forward_with_shared_adds_outputs(device: torch
             id="gated_grouped_feed_forward",
         ),
         pytest.param(_build_dispatched_feed_forward_config(), 8, 4, id="dispatched_feed_forward"),
+        pytest.param(
+            _build_dispatched_feed_forward_config(gated=True),
+            8,
+            4,
+            id="gated_dispatched_feed_forward",
+        ),
         pytest.param(_build_routed_feed_forward_config(), 8, 4, id="routed_feed_forward"),
+        pytest.param(
+            _build_routed_feed_forward_config(gated_dispatched=True),
+            8,
+            4,
+            id="gated_routed_feed_forward",
+        ),
         pytest.param(_build_mixture_of_feed_forwards_config(), 8, 4, id="mixture_of_feed_forwards"),
     ],
 )
 def test_feed_forward_shape_properties(
     config: FeedForwardBase.Config
     | GroupedFeedForwardBase.Config
-    | DispatchedFeedForward.Config
+    | DispatchedFeedForwardBase.Config
     | RoutedFeedForward.Config
     | MixtureOfFeedForwards.Config,
     expected_in_features: int,
