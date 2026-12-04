@@ -379,11 +379,6 @@ class TokenDispatcherBase(Module, abc.ABC):
             if self.num_groups <= 0:
                 raise ValueError(f"num_groups must be positive, got {self.num_groups}.")
 
-        @property
-        @abc.abstractmethod
-        def num_local_groups(self: Self) -> int:
-            """Return the number of groups hosted on the current rank."""
-
     def __init__(self: Self, config: TokenDispatcherBase.Config) -> None:
         """Initialize the common dispatcher state from its config."""
         super().__init__()
@@ -393,11 +388,6 @@ class TokenDispatcherBase(Module, abc.ABC):
             if config.stable_permutation is None
             else config.stable_permutation
         )
-
-    @property
-    @abc.abstractmethod
-    def num_local_groups(self: Self) -> int:
-        """Return the number of groups hosted on the current rank."""
 
     @abc.abstractmethod
     def dispatch(
@@ -449,7 +439,7 @@ class LocalTokenDispatcher(TokenDispatcherBase):
         - ``dispatch`` input: ``tokens`` of shape ``(*, H)``, with
           ``group_scores`` and ``group_indices`` of shape ``(*, k)``.
         - ``dispatch`` output: dispatched tokens of shape ``(N, H)`` and
-          offsets of shape ``(num_local_groups,)``, where ``N = M * k`` and
+          offsets of shape ``(num_groups,)``, where ``N = M * k`` and
           ``M = prod(*)`` is the number of input tokens.
         - ``combine`` input: group outputs of shape ``(N, H_out)``.
         - ``combine`` output: ``(*, H_out)``, restoring the leading dimensions
@@ -457,8 +447,6 @@ class LocalTokenDispatcher(TokenDispatcherBase):
 
     Attributes:
         num_groups: Number of groups.
-        num_local_groups: Number of groups hosted on the current rank. Always
-            equals ``num_groups``.
         stable_permutation: Whether the group-major permutation is stable.
 
     """
@@ -469,15 +457,9 @@ class LocalTokenDispatcher(TokenDispatcherBase):
         The config of ``LocalTokenDispatcher``.
 
         It inherits ``num_groups`` and ``stable_permutation`` from
-        ``TokenDispatcherBase.Config``, and ``num_local_groups`` always equals
-        ``num_groups``.
+        ``TokenDispatcherBase.Config``.
 
         """
-
-        @property
-        def num_local_groups(self: Self) -> int:
-            """Return the number of local groups, which equals ``num_groups``."""
-            return self.num_groups
 
     def __init__(self: Self, config: LocalTokenDispatcher.Config) -> None:
         """
@@ -492,11 +474,6 @@ class LocalTokenDispatcher(TokenDispatcherBase):
         # Use the narrowest dtype that can represent it as the argsort key. The
         # original int64 group_indices is still needed for the offset histogram.
         self._group_indices_sort_dtype = smallest_int_dtype_for(self.num_groups - 1)
-
-    @property
-    def num_local_groups(self: Self) -> int:
-        """Return the number of local groups, which equals ``num_groups``."""
-        return self.num_groups
 
     def forward(self: Self) -> None:
         """
@@ -531,7 +508,7 @@ class LocalTokenDispatcher(TokenDispatcherBase):
             A tuple ``(dispatched_tokens, offs, state)``.
             ``dispatched_tokens`` has shape ``(N, H)`` and is ordered by group,
             where ``N`` is the number of routed rows. ``offs`` is an int32
-            cumulative end offset per group, shape ``(num_local_groups,)``.
+            cumulative end offset per group, shape ``(num_groups,)``.
             Group 0 owns the half-open rows ``[0, offs[0])``; group
             ``g > 0`` owns ``[offs[g - 1], offs[g])``. The final entry is
             ``N``. This is the end-offset layout expected by
