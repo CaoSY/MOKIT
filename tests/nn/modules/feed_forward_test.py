@@ -1564,11 +1564,6 @@ class _PassThroughDispatcher(TokenDispatcherBase):
     class Config(TokenDispatcherBase.Config["_PassThroughDispatcher"]):
         """The config of ``_PassThroughDispatcher``."""
 
-        @property
-        def num_local_groups(self: Self) -> int:
-            """Return the number of local groups."""
-            return self.num_groups
-
     def dispatch(
         self: Self,
         tokens: torch.Tensor,
@@ -1586,11 +1581,6 @@ class _PassThroughDispatcher(TokenDispatcherBase):
         )
         offs = torch.full((self.num_groups,), row_count, dtype=torch.int32, device=tokens.device)
         return flat_tokens, offs, state
-
-    @property
-    def num_local_groups(self: Self) -> int:
-        """Return the number of local groups."""
-        return self.num_groups
 
     def combine(self: Self, tokens: torch.Tensor, state: TokenDispatchState) -> torch.Tensor:
         """Restore the original leading dimensions."""
@@ -1661,9 +1651,9 @@ def _build_base_test_dispatched_feed_forward(
     ).build()
 
 
-def test_dispatched_feed_forward_base_rejects_mismatched_local_groups() -> None:
-    """Test that the dispatcher's local groups must match the down projection."""
-    with pytest.raises(ValueError, match="num_local_groups"):
+def test_dispatched_feed_forward_base_rejects_mismatched_groups() -> None:
+    """Test that the dispatcher's groups must match the down projection."""
+    with pytest.raises(ValueError, match="num_groups"):
         _build_base_test_dispatched_feed_forward(dispatcher_groups=2, down_groups=1)
 
 
@@ -2084,7 +2074,7 @@ def test_routed_feed_forward_init_builds_modules(gated_dispatched: bool) -> None
     else:
         assert isinstance(module.dispatched_feed_forward, DispatchedFeedForward)
     assert module.router.num_groups == 3
-    assert module.dispatched_feed_forward.dispatcher.num_local_groups == 3
+    assert module.dispatched_feed_forward.dispatcher.num_groups == 3
 
 
 @pytest.mark.requires_accelerator

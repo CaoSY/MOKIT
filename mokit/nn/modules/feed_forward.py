@@ -706,7 +706,7 @@ class DispatchedFeedForwardBase(Module, abc.ABC):
 
         Raises:
             ValueError: If either of the following holds:
-                - ``dispatcher.num_local_groups`` does not equal
+                - ``dispatcher.num_groups`` does not equal
                   ``down_proj.num_groups``;
                 - ``score_absorption`` is enabled while ``down_proj.bias`` is
                   enabled.
@@ -720,9 +720,9 @@ class DispatchedFeedForwardBase(Module, abc.ABC):
 
         def __post_init__(self: Self) -> None:
             """Validate the dispatcher and down-projection configuration."""
-            if self.dispatcher.num_local_groups != self.down_proj.num_groups:
+            if self.dispatcher.num_groups != self.down_proj.num_groups:
                 raise ValueError(
-                    f"dispatcher.num_local_groups ({self.dispatcher.num_local_groups}) must equal "
+                    f"dispatcher.num_groups ({self.dispatcher.num_groups}) must equal "
                     f"down_proj.num_groups ({self.down_proj.num_groups})."
                 )
 
@@ -851,7 +851,7 @@ class DispatchedFeedForward(DispatchedFeedForwardBase):
 
         Raises:
             ValueError: If either of the following holds:
-                - ``dispatcher.num_local_groups`` does not equal
+                - ``dispatcher.num_groups`` does not equal
                   ``up_proj.num_groups``;
                 - ``up_proj.out_features`` does not equal
                   ``down_proj.in_features``.
@@ -863,9 +863,9 @@ class DispatchedFeedForward(DispatchedFeedForwardBase):
         def __post_init__(self: Self) -> None:
             """Validate the plain up projection against the dispatcher and down projection."""
             super().__post_init__()
-            if self.dispatcher.num_local_groups != self.up_proj.num_groups:
+            if self.dispatcher.num_groups != self.up_proj.num_groups:
                 raise ValueError(
-                    f"dispatcher.num_local_groups ({self.dispatcher.num_local_groups}) must equal "
+                    f"dispatcher.num_groups ({self.dispatcher.num_groups}) must equal "
                     f"up_proj.num_groups ({self.up_proj.num_groups})."
                 )
 
@@ -954,7 +954,7 @@ class GatedDispatchedFeedForward(DispatchedFeedForwardBase):
 
         Raises:
             ValueError: If either of the following holds:
-                - ``dispatcher.num_local_groups`` does not equal
+                - ``dispatcher.num_groups`` does not equal
                   ``gate_up_proj.num_groups``;
                 - ``gate_up_proj.out_features`` does not equal twice
                   ``down_proj.in_features``.
@@ -966,9 +966,9 @@ class GatedDispatchedFeedForward(DispatchedFeedForwardBase):
         def __post_init__(self: Self) -> None:
             """Validate the gated projection against the dispatcher and down projection."""
             super().__post_init__()
-            if self.dispatcher.num_local_groups != self.gate_up_proj.num_groups:
+            if self.dispatcher.num_groups != self.gate_up_proj.num_groups:
                 raise ValueError(
-                    f"dispatcher.num_local_groups ({self.dispatcher.num_local_groups}) must equal "
+                    f"dispatcher.num_groups ({self.dispatcher.num_groups}) must equal "
                     f"gate_up_proj.num_groups ({self.gate_up_proj.num_groups})."
                 )
 
