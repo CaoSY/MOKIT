@@ -5,7 +5,7 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Self
+from typing import Literal, Self
 
 import torch
 from torch.types import Device
@@ -273,3 +273,126 @@ class RotaryPositionEmbedding(Module):
                 rotated_input.append(rotated_tensor)
 
         return rotated_input[0] if len(rotated_input) == 1 else rotated_input
+
+
+class PartialRotaryPositionEmbedding(RotaryPositionEmbedding):
+    r"""
+    Apply rotary position embeddings to a leading or trailing slice.
+
+    The inputs use the trailing TND layout ``(..., T, N, D)``, where ``D`` must
+    be larger than or equal to ``rotary_dim``. Only the configured leading or
+    trailing ``rotary_dim`` channels are rotated; the remaining channels are
+    passed through unchanged. The cache and cache configuration are inherited
+    from ``RotaryPositionEmbedding``.
+
+    Args:
+        config: The config of ``PartialRotaryPositionEmbedding``.
+
+    Shape:
+        - Input: ``(..., T, N, D)``, where ``D >= rotary_dim``.
+        - Output: Same shape as the input.
+        - Positions: Same as ``RotaryPositionEmbedding``.
+
+    Attributes:
+        rotary_part: Whether the leading or trailing channels are rotated.
+
+    """
+
+    @dataclass(frozen=True, slots=True, kw_only=True)
+    class Config(RotaryPositionEmbedding.Config):
+        """
+        The config of ``PartialRotaryPositionEmbedding``.
+
+        Attributes:
+            rotary_part: Which end of the last dimension is rotated, either
+                ``"leading"`` or ``"trailing"``.
+
+        Raises:
+            ValueError: If any inherited config value is invalid or
+                ``rotary_part`` is not ``"leading"`` or ``"trailing"``.
+
+        """
+
+        rotary_part: Literal["leading", "trailing"]
+
+        def __post_init__(self: Self) -> None:
+            """Validate the config values."""
+            super().__post_init__()
+
+            if self.rotary_part not in ("leading", "trailing"):
+                raise ValueError(f"rotary_part must be 'leading' or 'trailing', but got {self.rotary_part!r}.")
+
+    def __init__(self: Self, config: PartialRotaryPositionEmbedding.Config) -> None:
+        """
+        Initialize the partial rotary position embedding from its config.
+
+        Args:
+            config: The config of ``PartialRotaryPositionEmbedding``.
+
+        """
+        super().__init__(config)
+        self.rotary_part = config.rotary_part
+
+    def forward(
+        self: Self,
+        input: torch.Tensor,
+        *rest_input: torch.Tensor,
+        positions: torch.Tensor | None = None,
+    ) -> torch.Tensor | Sequence[torch.Tensor]:
+        """
+        Rotate the leading or trailing slice of each input tensor.
+
+        Args:
+            input: The first input tensor with trailing TND shape
+                ``(..., T, N, D)``, where ``D >= rotary_dim``.
+            *rest_input: Additional input tensors to rotate with the same
+                positions and cache. They must share the token sequence length
+                with ``input``; their last dimensions may differ but each must
+                be at least ``rotary_dim``.
+            positions: Optional position indices. If ``None``, positions
+                ``0 .. T - 1`` are used. Otherwise ``positions`` must match a
+                suffix of each input's dimensions before ``N`` and ``D``.
+
+        Returns:
+            The partially rotated ``input`` when no additional inputs are
+            provided, or a sequence of rotated tensors in input order.
+
+        Raises:
+            ValueError: If any input's last dimension is smaller than
+                ``rotary_dim``, or if validation in
+                ``RotaryPositionEmbedding.forward`` fails.
+
+        """
+        all_input = (input, *rest_input)
+        if any(tensor.size(-1) < self.rotary_dim for tensor in all_input):
+            shapes = [tuple(tensor.shape) for tensor in all_input]
+            raise ValueError(
+                f"all inputs must have last dimension >= rotary_dim ({self.rotary_dim}), but got shapes {shapes}."
+            )
+
+        split_indices = [self.rotary_dim] if self.rotary_part == "leading" else [-self.rotary_dim]
+
+        leading_parts = []
+        trailing_parts = []
+        for tensor in all_input:
+            leading, trailing = torch.tensor_split(tensor, split_indices, dim=-1)
+            leading_parts.append(leading)
+            trailing_parts.append(trailing)
+
+        if self.rotary_part == "leading":
+            rotated_leading_parts = super().forward(*leading_parts, positions=positions)
+            leading_parts = (
+                rotated_leading_parts if isinstance(rotated_leading_parts, Sequence) else [rotated_leading_parts]
+            )
+        else:
+            rotated_trailing_parts = super().forward(*trailing_parts, positions=positions)
+            trailing_parts = (
+                rotated_trailing_parts if isinstance(rotated_trailing_parts, Sequence) else [rotated_trailing_parts]
+            )
+
+        partial_rotated_input = [
+            torch.cat((leading, trailing), dim=-1)
+            for leading, trailing in zip(leading_parts, trailing_parts, strict=True)
+        ]
+
+        return partial_rotated_input[0] if len(partial_rotated_input) == 1 else partial_rotated_input
