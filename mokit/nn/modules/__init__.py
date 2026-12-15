@@ -20,7 +20,7 @@ from mokit.nn.modules.feed_forward import (
 from mokit.nn.modules.linear import BatchedLinear, GroupedLinear, Identity, Linear
 from mokit.nn.modules.module import Module
 from mokit.nn.modules.normalization import RMSNorm
-from mokit.nn.modules.rope import RotaryPositionEmbedding
+from mokit.nn.modules.rope import PartialRotaryPositionEmbedding, RotaryPositionEmbedding
 from mokit.nn.modules.token_routing import (
     LocalTokenDispatcher,
     TokenDispatcherBase,
@@ -47,6 +47,7 @@ __all__ = [
     "MixtureOfFeedForwards",
     "Module",
     "PReLU",
+    "PartialRotaryPositionEmbedding",
     "RMSNorm",
     "RotaryPositionEmbedding",
     "RoutedFeedForward",
