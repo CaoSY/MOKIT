@@ -164,7 +164,7 @@ class _CustomNewWrapper(_DefaultNewWrapper):
     @staticmethod
     def __new__(cls, *args: Any, **kwargs: Any) -> Self:
         """Delegate shell construction to the default implementation."""
-        return cast(Self, super().__new__(cls, *args, **kwargs))
+        return super().__new__(cls, *args, **kwargs)
 
 
 def test_new_builds_shell_with_explicit_geometry() -> None:
@@ -359,17 +359,14 @@ class _Wrapper(MokitWrapperTensorBase):
             outer_size = inner.shape
         if outer_stride is None:
             outer_stride = inner.stride()
-        return cast(
-            Self,
-            torch.Tensor._make_wrapper_subclass(
-                cls,
-                outer_size,
-                outer_stride,
-                dtype=inner.dtype,
-                device=inner.device,
-                layout=layout,
-                requires_grad=requires_grad,
-            ),
+        return torch.Tensor._make_wrapper_subclass(
+            cls,
+            outer_size,
+            outer_stride,
+            dtype=inner.dtype,
+            device=inner.device,
+            layout=layout,
+            requires_grad=requires_grad,
         )
 
     def __init__(
@@ -413,10 +410,7 @@ class _EmptyWrapper(MokitWrapperTensorBase):
         """Create the wrapper tensor."""
         if outer_size is None:
             outer_size = (0,)
-        return cast(
-            Self,
-            torch.Tensor._make_wrapper_subclass(cls, outer_size, outer_stride, dtype=torch.float32),
-        )
+        return torch.Tensor._make_wrapper_subclass(cls, outer_size, outer_stride, dtype=torch.float32)
 
     def __init__(
         self,
