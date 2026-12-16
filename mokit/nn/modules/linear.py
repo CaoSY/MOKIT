@@ -12,7 +12,6 @@ import torch.nn.functional as F
 from torch.nn import init
 from torch.types import Device
 
-from mokit.core.configurable import Configurable
 from mokit.nn.modules.module import Module
 from mokit.types import DType
 
@@ -21,7 +20,7 @@ class Linear(torch.nn.Linear, Module):
     """A configurable version of ``torch.nn.Linear``."""
 
     @dataclass(frozen=True, slots=True, kw_only=True)
-    class Config(Configurable.Config["Linear"]):
+    class Config(Module.Config["Linear"]):
         """The config of ``Linear``."""
 
         in_features: int
@@ -103,7 +102,7 @@ class BatchedLinear(Module):
     """
 
     @dataclass(frozen=True, slots=True, kw_only=True)
-    class Config(Configurable.Config["BatchedLinear"]):
+    class Config(Module.Config["BatchedLinear"]):
         """
         The config of ``BatchedLinear``.
 
@@ -265,7 +264,7 @@ class GroupedLinear(Module):
     """
 
     @dataclass(frozen=True, slots=True, kw_only=True)
-    class Config(Configurable.Config["GroupedLinear"]):
+    class Config(Module.Config["GroupedLinear"]):
         """
         The config of ``GroupedLinear``.
 
@@ -411,7 +410,7 @@ class Identity(torch.nn.Identity, Module):
     """A configurable version of ``torch.nn.Identity``."""
 
     @dataclass(frozen=True, slots=True, kw_only=True)
-    class Config(Configurable.Config["Identity"]):
+    class Config(Module.Config["Identity"]):
         """The config of ``Identity``."""
 
     def __init__(self: Self, config: Identity.Config) -> None:

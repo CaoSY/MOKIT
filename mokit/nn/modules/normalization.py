@@ -9,7 +9,6 @@ from typing import Self
 import torch
 from torch.types import Device
 
-from mokit.core.configurable import Configurable
 from mokit.nn.modules.module import Module
 from mokit.types import DType
 
@@ -38,7 +37,7 @@ class RMSNorm(torch.nn.RMSNorm, Module):
     """
 
     @dataclass(frozen=True, slots=True, kw_only=True)
-    class Config(Configurable.Config["RMSNorm"]):
+    class Config(Module.Config["RMSNorm"]):
         """
         The config of ``RMSNorm``.
 

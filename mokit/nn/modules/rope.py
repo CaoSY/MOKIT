@@ -10,7 +10,6 @@ from typing import Literal, Self
 import torch
 from torch.types import Device
 
-from mokit.core.configurable import Configurable
 from mokit.nn.modules.module import Module
 from mokit.types import DType
 
@@ -57,7 +56,7 @@ class RotaryPositionEmbedding(Module):
     """
 
     @dataclass(frozen=True, slots=True, kw_only=True)
-    class Config(Configurable.Config["RotaryPositionEmbedding"]):
+    class Config[OwnerType: RotaryPositionEmbedding = RotaryPositionEmbedding](Module.Config[OwnerType]):
         """
         The config of ``RotaryPositionEmbedding``.
 
@@ -299,7 +298,7 @@ class PartialRotaryPositionEmbedding(RotaryPositionEmbedding):
     """
 
     @dataclass(frozen=True, slots=True, kw_only=True)
-    class Config(RotaryPositionEmbedding.Config):
+    class Config(RotaryPositionEmbedding.Config["PartialRotaryPositionEmbedding"]):
         """
         The config of ``PartialRotaryPositionEmbedding``.
 

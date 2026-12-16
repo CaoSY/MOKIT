@@ -12,7 +12,6 @@ import torch
 from torch.types import Device
 
 from mokit.core import MokitConfigBase
-from mokit.core.configurable import Configurable
 from mokit.nn.modules.activation import Softmax
 from mokit.nn.modules.linear import Identity, Linear
 from mokit.nn.modules.module import Module
@@ -72,7 +71,7 @@ class TopKGroupSelector(Module):
     """
 
     @dataclass(frozen=True, slots=True, kw_only=True)
-    class Config(Configurable.Config["TopKGroupSelector"]):
+    class Config(Module.Config["TopKGroupSelector"]):
         """
         The config of ``TopKGroupSelector``.
 
@@ -240,7 +239,7 @@ class TopKTokenRouter(Module):
     """
 
     @dataclass(frozen=True, slots=True, kw_only=True)
-    class Config(Configurable.Config["TopKTokenRouter"]):
+    class Config(Module.Config["TopKTokenRouter"]):
         """
         The config of ``TopKTokenRouter``.
 
@@ -355,7 +354,7 @@ class TokenDispatcherBase(Module, abc.ABC):
     """The base class for token dispatcher implementations."""
 
     @dataclass(frozen=True, slots=True, kw_only=True)
-    class Config[OwnerType: TokenDispatcherBase](Configurable.Config[OwnerType], abc.ABC):
+    class Config[OwnerType: TokenDispatcherBase = TokenDispatcherBase](Module.Config[OwnerType], abc.ABC):
         """
         The base config of ``TokenDispatcherBase``.
 

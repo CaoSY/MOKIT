@@ -497,19 +497,16 @@ def _build_partial_module(
     device: torch.device | None = None,
 ) -> PartialRotaryPositionEmbedding:
     """Build a partial RoPE module with deterministic cache precision."""
-    return cast(
-        PartialRotaryPositionEmbedding,
-        PartialRotaryPositionEmbedding.Config(
-            base=base,
-            rotary_dim=rotary_dim,
-            max_context_length=max_context_length,
-            rotary_part=rotary_part,
-            interleaved=interleaved,
-            cache_dtype=cache_dtype,
-            cache_build_dtype=cache_build_dtype,
-            device=device,
-        ).build(),
-    )
+    return PartialRotaryPositionEmbedding.Config(
+        base=base,
+        rotary_dim=rotary_dim,
+        max_context_length=max_context_length,
+        rotary_part=rotary_part,
+        interleaved=interleaved,
+        cache_dtype=cache_dtype,
+        cache_build_dtype=cache_build_dtype,
+        device=device,
+    ).build()
 
 
 # ------------------------------------------------------------------------------
