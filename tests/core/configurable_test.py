@@ -273,7 +273,7 @@ def test_ignores_a_parameterized_config_alias() -> None:
     class _Ignored(Configurable):
         """A component with a parameterized Config alias."""
 
-        Config = Configurable.Config[Configurable]  # pyrefly: ignore[bad-override]
+        Config = Configurable.Config[Configurable]
 
         def __init__(self, config: Configurable.Config[Configurable]) -> None:
             """Initialize the component."""

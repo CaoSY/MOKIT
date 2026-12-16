@@ -6,4 +6,4 @@
 from mokit.nn import modules
 from mokit.nn.modules import *  # noqa: F403
 
-__all__ = list(modules.__all__)
+__all__ = [*modules.__all__]
