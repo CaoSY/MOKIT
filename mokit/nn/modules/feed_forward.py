@@ -9,7 +9,6 @@ from typing import Self
 
 import torch
 
-from mokit.core.configurable import Configurable
 from mokit.nn.modules.activation import SiLU
 from mokit.nn.modules.linear import GroupedLinear, Linear
 from mokit.nn.modules.module import Module
@@ -20,7 +19,7 @@ class FeedForwardBase(Module, abc.ABC):
     """The base class for feed-forward networks that apply one set of weights to all input rows."""
 
     @dataclass(frozen=True, slots=True, kw_only=True)
-    class Config[OwnerType: FeedForwardBase](Configurable.Config[OwnerType], abc.ABC):
+    class Config[OwnerType: FeedForwardBase = FeedForwardBase](Module.Config[OwnerType], abc.ABC):
         """The base config of ``FeedForwardBase``."""
 
         @property
@@ -296,7 +295,7 @@ class GroupedFeedForwardBase(Module, abc.ABC):
     """The base class for feed-forward networks that apply one set of weights per group."""
 
     @dataclass(frozen=True, slots=True, kw_only=True)
-    class Config[OwnerType: GroupedFeedForwardBase](Configurable.Config[OwnerType], abc.ABC):
+    class Config[OwnerType: GroupedFeedForwardBase = GroupedFeedForwardBase](Module.Config[OwnerType], abc.ABC):
         """The base config of ``GroupedFeedForwardBase``."""
 
         @property
@@ -691,7 +690,7 @@ class DispatchedFeedForwardBase(Module, abc.ABC):
     """
 
     @dataclass(frozen=True, slots=True, kw_only=True)
-    class Config[OwnerType: DispatchedFeedForwardBase](Configurable.Config[OwnerType], abc.ABC):
+    class Config[OwnerType: DispatchedFeedForwardBase = DispatchedFeedForwardBase](Module.Config[OwnerType], abc.ABC):
         """
         The base config of ``DispatchedFeedForwardBase``.
 
@@ -1039,7 +1038,7 @@ class RoutedFeedForward(Module):
     """
 
     @dataclass(frozen=True, slots=True, kw_only=True)
-    class Config(Configurable.Config["RoutedFeedForward"]):
+    class Config(Module.Config["RoutedFeedForward"]):
         """
         The config of ``RoutedFeedForward``.
 
@@ -1134,7 +1133,7 @@ class MixtureOfFeedForwards(Module):
     """
 
     @dataclass(frozen=True, slots=True, kw_only=True)
-    class Config(Configurable.Config["MixtureOfFeedForwards"]):
+    class Config(Module.Config["MixtureOfFeedForwards"]):
         """
         The config of ``MixtureOfFeedForwards``.
 

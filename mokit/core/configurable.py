@@ -113,7 +113,7 @@ class Configurable(abc.ABC):
     """
 
     @dataclass(frozen=True, kw_only=True, slots=True)
-    class Config[OwnerType: Configurable](MokitConfigBase):
+    class Config[OwnerType: Configurable = Configurable](MokitConfigBase):
         """
         The base class for the configs of configurable components.
 

@@ -10,7 +10,6 @@ import torch
 import torch.nn.functional as F
 from torch.types import Device
 
-from mokit.core.configurable import Configurable
 from mokit.nn.modules.module import Module
 from mokit.types import DType
 
@@ -19,7 +18,7 @@ class SiLU(torch.nn.SiLU, Module):
     """A configurable version of ``torch.nn.SiLU``."""
 
     @dataclass(frozen=True, slots=True, kw_only=True)
-    class Config(Configurable.Config["SiLU"]):
+    class Config(Module.Config["SiLU"]):
         """
         The config of ``SiLU``.
 
@@ -45,7 +44,7 @@ class PReLU(torch.nn.PReLU, Module):
     """A configurable version of ``torch.nn.PReLU``."""
 
     @dataclass(frozen=True, slots=True, kw_only=True)
-    class Config(Configurable.Config["PReLU"]):
+    class Config(Module.Config["PReLU"]):
         """
         The config of ``PReLU``.
 
@@ -88,7 +87,7 @@ class Softmax(torch.nn.Softmax, Module):
     """
 
     @dataclass(frozen=True, slots=True, kw_only=True)
-    class Config(Configurable.Config["Softmax"]):
+    class Config(Module.Config["Softmax"]):
         """
         The config of ``Softmax``.
 

@@ -3,6 +3,8 @@
 
 """Configurable base module built on ``torch.nn.Module``."""
 
+from dataclasses import dataclass
+
 from torch.nn import Module as TorchModule
 
 from mokit.core.configurable import Configurable
@@ -20,3 +22,7 @@ class Module(TorchModule, Configurable):
     method.
 
     """
+
+    @dataclass(frozen=True, slots=True, kw_only=True)
+    class Config[OwnerType: Module = Module](Configurable.Config[OwnerType]):
+        """The base config of ``Module``."""

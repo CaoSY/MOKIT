@@ -12,7 +12,6 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from mokit.core.configurable import Configurable
 from mokit.nn.modules.activation import PReLU, SiLU
 from mokit.nn.modules.feed_forward import (
     DispatchedFeedForward,
@@ -28,6 +27,7 @@ from mokit.nn.modules.feed_forward import (
     RoutedFeedForward,
 )
 from mokit.nn.modules.linear import GroupedLinear, Linear
+from mokit.nn.modules.module import Module
 from mokit.nn.modules.token_routing import (
     LocalTokenDispatcher,
     TokenDispatcherBase,
@@ -52,7 +52,7 @@ def _build_feed_forward(
     hidden_features: int = 5,
     out_features: int = 4,
     *,
-    activation: Configurable.Config | None = None,
+    activation: Module.Config | None = None,
     up_bias: bool = True,
     down_bias: bool = True,
     dtype: DType = None,
@@ -301,7 +301,7 @@ def _build_gated_feed_forward(
     hidden_features: int = 5,
     out_features: int = 4,
     *,
-    activation: Configurable.Config | None = None,
+    activation: Module.Config | None = None,
     gate_up_bias: bool = True,
     down_bias: bool = True,
     dtype: DType = None,
@@ -577,7 +577,7 @@ def _build_grouped_feed_forward(
     hidden_features: int = 16,
     out_features: int = 4,
     *,
-    activation: Configurable.Config | None = None,
+    activation: Module.Config | None = None,
     up_bias: bool = True,
     down_bias: bool = True,
     dtype: DType = None,
@@ -1057,7 +1057,7 @@ def _build_gated_grouped_feed_forward(
     hidden_features: int = 16,
     out_features: int = 4,
     *,
-    activation: Configurable.Config | None = None,
+    activation: Module.Config | None = None,
     gate_up_bias: bool = True,
     down_bias: bool = True,
     dtype: DType = None,
@@ -1769,24 +1769,6 @@ def _build_dispatched_feed_forward_config(
             device=device,
         ),
     )
-
-
-def _build_dispatched_feed_forward(
-    num_groups: int = 3,
-    in_features: int = 8,
-    hidden_features: int = 16,
-    out_features: int = 4,
-    *,
-    device: torch.device | None = None,
-) -> DispatchedFeedForward:
-    """Build a dispatched feed-forward network from its config."""
-    return _build_dispatched_feed_forward_config(
-        num_groups,
-        in_features,
-        hidden_features,
-        out_features,
-        device=device,
-    ).build()
 
 
 def _build_test_dispatched_feed_forward(

@@ -8,9 +8,9 @@ import dataclasses
 import pytest
 import torch
 
-from mokit.core.configurable import Configurable
 from mokit.nn.modules.activation import Softmax
 from mokit.nn.modules.linear import Identity, Linear
+from mokit.nn.modules.module import Module
 from mokit.nn.modules.token_routing import (
     LocalTokenDispatcher,
     TokenDispatchState,
@@ -376,8 +376,8 @@ def _build_router(
     in_features: int = 8,
     selector: TopKGroupSelector.Config | None = None,
     gate_dtype: torch.dtype | None = None,
-    score: Configurable.Config | None = None,
-    normalization: Configurable.Config | None = None,
+    score: Module.Config | None = None,
+    normalization: Module.Config | None = None,
 ) -> TopKTokenRouter:
     """Build a top-k token router from per-module configs."""
     if selector is None:
