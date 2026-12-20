@@ -4,6 +4,12 @@
 """Configurable neural network module classes."""
 
 from mokit.nn.modules.activation import PReLU, SiLU
+from mokit.nn.modules.attention import (
+    Attention,
+    FullAttention,
+    InnerAttention,
+    ScaledDotProductAttention,
+)
 from mokit.nn.modules.feed_forward import (
     DenseFeedForward,
     DispatchedFeedForward,
@@ -36,10 +42,12 @@ from mokit.nn.modules.token_routing import (
 )
 
 __all__ = [
+    "Attention",
     "BatchedLinear",
     "DenseFeedForward",
     "DispatchedFeedForward",
     "FeedForward",
+    "FullAttention",
     "GatedDenseFeedForward",
     "GatedDispatchedFeedForward",
     "GatedFeedForward",
@@ -47,6 +55,7 @@ __all__ = [
     "GroupedFeedForward",
     "GroupedLinear",
     "Identity",
+    "InnerAttention",
     "Linear",
     "LocalTokenDispatcher",
     "MixtureOfFeedForwards",
@@ -60,6 +69,7 @@ __all__ = [
     "RMSNorm",
     "RotaryPositionEmbedding",
     "RoutedFeedForward",
+    "ScaledDotProductAttention",
     "SiLU",
     "TokenDispatchState",
     "TokenDispatcher",
