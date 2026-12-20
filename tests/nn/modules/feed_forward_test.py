@@ -14,23 +14,25 @@ import torch.nn.functional as F
 
 from mokit.nn.modules.activation import PReLU, SiLU
 from mokit.nn.modules.feed_forward import (
+    DenseFeedForward,
     DispatchedFeedForward,
-    DispatchedFeedForwardBase,
     FeedForward,
-    FeedForwardBase,
+    GatedDenseFeedForward,
     GatedDispatchedFeedForward,
     GatedFeedForward,
     GatedGroupedFeedForward,
     GroupedFeedForward,
-    GroupedFeedForwardBase,
     MixtureOfFeedForwards,
+    PlainDenseFeedForward,
+    PlainDispatchedFeedForward,
+    PlainGroupedFeedForward,
     RoutedFeedForward,
 )
 from mokit.nn.modules.linear import GroupedLinear, Linear
 from mokit.nn.modules.module import Module
 from mokit.nn.modules.token_routing import (
     LocalTokenDispatcher,
-    TokenDispatcherBase,
+    TokenDispatcher,
     TokenDispatchState,
     TopKGroupSelector,
     TopKTokenRouter,
@@ -38,7 +40,31 @@ from mokit.nn.modules.token_routing import (
 from mokit.types import DType
 
 # ==============================================================================
-# FeedForward
+# FeedForward hierarchy
+# ==============================================================================
+
+
+def test_plain_and_gated_feed_forwards_share_family_bases() -> None:
+    """Test that plain and gated implementations share their family base types."""
+    assert issubclass(PlainDenseFeedForward, DenseFeedForward)
+    assert issubclass(GatedDenseFeedForward, DenseFeedForward)
+    assert issubclass(GatedDenseFeedForward, GatedFeedForward)
+    assert issubclass(PlainGroupedFeedForward, GroupedFeedForward)
+    assert issubclass(GatedGroupedFeedForward, GroupedFeedForward)
+    assert issubclass(GatedGroupedFeedForward, GatedFeedForward)
+    assert issubclass(PlainDispatchedFeedForward, DispatchedFeedForward)
+    assert issubclass(GatedDispatchedFeedForward, DispatchedFeedForward)
+    assert issubclass(GatedDispatchedFeedForward, GatedFeedForward)
+
+
+def test_abstract_feed_forwards_do_not_define_init() -> None:
+    """Test that abstract feed-forward classes other than dispatched do not initialize state."""
+    for abstract_cls in (FeedForward, DenseFeedForward, GatedFeedForward, GroupedFeedForward):
+        assert "__init__" not in abstract_cls.__dict__
+
+
+# ==============================================================================
+# PlainDenseFeedForward
 # ==============================================================================
 
 
@@ -53,20 +79,33 @@ def _build_feed_forward(
     out_features: int = 4,
     *,
     activation: Module.Config | None = None,
-    up_bias: bool = True,
-    down_bias: bool = True,
+    bias: bool = True,
     dtype: DType = None,
-) -> FeedForward:
-    """Build a feed-forward network from per-projection configs."""
-    up_proj = Linear.Config(in_features=in_features, out_features=hidden_features, bias=up_bias, dtype=dtype)
-    down_proj = Linear.Config(in_features=hidden_features, out_features=out_features, bias=down_bias, dtype=dtype)
+    out_dtype: DType = None,
+) -> PlainDenseFeedForward:
+    """Build a feed-forward network from its model-level config."""
     if activation is None:
-        return FeedForward.Config(up_proj=up_proj, down_proj=down_proj).build()
-    return FeedForward.Config(up_proj=up_proj, activation=activation, down_proj=down_proj).build()
+        return PlainDenseFeedForward.Config(
+            in_features=in_features,
+            hidden_features=hidden_features,
+            out_features=out_features,
+            bias=bias,
+            dtype=dtype,
+            out_dtype=out_dtype,
+        ).build()
+    return PlainDenseFeedForward.Config(
+        in_features=in_features,
+        hidden_features=hidden_features,
+        out_features=out_features,
+        activation=activation,
+        bias=bias,
+        dtype=dtype,
+        out_dtype=out_dtype,
+    ).build()
 
 
 def test_feed_forward_init_builds_projections() -> None:
-    """Test that __init__ builds both projections from their configs."""
+    """Test that __init__ derives both projections from the config dimensions."""
     module = _build_feed_forward()
 
     assert isinstance(module.up_proj, Linear)
@@ -111,34 +150,11 @@ def test_feed_forward_init_default_bias_applies_to_both_projections() -> None:
 
 def test_feed_forward_init_no_bias_removes_both_projection_biases() -> None:
     """Test that bias=False removes the bias from both projections."""
-    module = _build_feed_forward(up_bias=False, down_bias=False)
+    module = _build_feed_forward(bias=False)
 
     assert module.up_proj.bias is None
     assert module.down_proj.bias is None
     assert sorted(module.state_dict()) == ["down_proj.weight", "up_proj.weight"]
-
-
-@pytest.mark.parametrize(
-    ("up_bias", "down_bias"),
-    [(True, False), (False, True), (False, False)],
-    ids=["up_only", "down_only", "neither"],
-)
-def test_feed_forward_init_applies_bias_per_projection(up_bias: bool, down_bias: bool) -> None:
-    """Test that each projection's bias follows its own config."""
-    module = _build_feed_forward(up_bias=up_bias, down_bias=down_bias)
-
-    assert (module.up_proj.bias is not None) is up_bias
-    assert (module.down_proj.bias is not None) is down_bias
-    assert ("down_proj.bias" in module.state_dict()) is down_bias
-
-
-def test_feed_forward_init_rejects_mismatched_projection_widths() -> None:
-    """Test that the projections must agree on the hidden width."""
-    with pytest.raises(ValueError, match="must equal"):
-        FeedForward.Config(
-            up_proj=Linear.Config(in_features=3, out_features=5),
-            down_proj=Linear.Config(in_features=4, out_features=4),
-        )
 
 
 def test_feed_forward_init_respects_dtype() -> None:
@@ -163,7 +179,7 @@ def test_feed_forward_init_uses_linear_initialization_bounds() -> None:
 
 
 def _reference_forward(
-    module: FeedForward,
+    module: PlainDenseFeedForward,
     input: torch.Tensor,
     activation: Callable[[torch.Tensor], torch.Tensor],
 ) -> torch.Tensor:
@@ -198,16 +214,11 @@ def test_feed_forward_forward_matches_reference(input_shape: tuple[int, ...]) ->
     torch.testing.assert_close(output, expected)
 
 
-@pytest.mark.parametrize(
-    "bias",
-    [True, False, (True, False), (False, True)],
-    ids=["both", "neither", "up_only", "down_only"],
-)
-def test_feed_forward_forward_matches_reference_for_bias_configuration(bias: bool | tuple[bool, bool]) -> None:
+@pytest.mark.parametrize("bias", [True, False], ids=["bias", "no_bias"])
+def test_feed_forward_forward_matches_reference_for_bias_configuration(bias: bool) -> None:
     """Test that forward matches the reference for every bias configuration."""
     torch.manual_seed(0)
-    up_bias, down_bias = (bias, bias) if isinstance(bias, bool) else bias
-    module = _build_feed_forward(up_bias=up_bias, down_bias=down_bias)
+    module = _build_feed_forward(bias=bias)
     input = torch.randn(2, 3)
 
     torch.testing.assert_close(module(input), _reference_forward(module, input, F.silu))
@@ -236,6 +247,24 @@ def test_feed_forward_forward_preserves_dtype(dtype: torch.dtype) -> None:
     assert module(input).dtype is dtype
 
 
+@pytest.mark.parametrize(
+    "out_dtype",
+    [torch.float32, torch.float64, torch.bfloat16],
+    ids=["fp32", "fp64", "bf16"],
+)
+def test_feed_forward_forward_casts_to_out_dtype(out_dtype: torch.dtype) -> None:
+    """Test that forward casts the output to the configured out_dtype."""
+    torch.manual_seed(0)
+    module = _build_feed_forward(dtype=torch.float64, out_dtype=out_dtype)
+    input = torch.randn(2, 3, dtype=torch.float64)
+
+    output = module(input)
+    expected = _reference_forward(module, input, F.silu).to(out_dtype)
+
+    assert output.dtype is out_dtype
+    torch.testing.assert_close(output, expected)
+
+
 def test_feed_forward_forward_handles_empty_batch() -> None:
     """Test that an empty input produces an empty output."""
     module = _build_feed_forward()
@@ -251,16 +280,11 @@ def test_feed_forward_forward_rejects_wrong_input_width() -> None:
         module(torch.randn(2, 7))
 
 
-@pytest.mark.parametrize(
-    "bias",
-    [True, False, (True, False), (False, True)],
-    ids=["both", "neither", "up_only", "down_only"],
-)
-def test_feed_forward_forward_backward_computes_gradients(bias: bool | tuple[bool, bool]) -> None:
+@pytest.mark.parametrize("bias", [True, False], ids=["bias", "no_bias"])
+def test_feed_forward_forward_backward_computes_gradients(bias: bool) -> None:
     """Test that forward supports autograd for the input and both projections."""
     torch.manual_seed(0)
-    up_bias, down_bias = (bias, bias) if isinstance(bias, bool) else bias
-    module = _build_feed_forward(up_bias=up_bias, down_bias=down_bias)
+    module = _build_feed_forward(bias=bias)
     input = torch.randn(2, 3, requires_grad=True)
 
     output = module(input)
@@ -268,8 +292,8 @@ def test_feed_forward_forward_backward_computes_gradients(bias: bool | tuple[boo
 
     assert input.grad is not None
     assert input.grad.shape == input.shape
-    _assert_projection_gradients(module.up_proj, up_bias)
-    _assert_projection_gradients(module.down_proj, down_bias)
+    _assert_projection_gradients(module.up_proj, bias)
+    _assert_projection_gradients(module.down_proj, bias)
 
 
 def test_feed_forward_forward_backward_reaches_activation_parameters() -> None:
@@ -287,7 +311,7 @@ def test_feed_forward_forward_backward_reaches_activation_parameters() -> None:
 
 
 # ==============================================================================
-# GatedFeedForward
+# GatedDenseFeedForward
 # ==============================================================================
 
 
@@ -302,25 +326,33 @@ def _build_gated_feed_forward(
     out_features: int = 4,
     *,
     activation: Module.Config | None = None,
-    gate_up_bias: bool = True,
-    down_bias: bool = True,
+    bias: bool = True,
     dtype: DType = None,
-) -> GatedFeedForward:
-    """Build a gated feed-forward network from per-projection configs."""
-    gate_up_proj = Linear.Config(
-        in_features=in_features,
-        out_features=2 * hidden_features,
-        bias=gate_up_bias,
-        dtype=dtype,
-    )
-    down_proj = Linear.Config(in_features=hidden_features, out_features=out_features, bias=down_bias, dtype=dtype)
+    out_dtype: DType = None,
+) -> GatedDenseFeedForward:
+    """Build a gated feed-forward network from its model-level config."""
     if activation is None:
-        return GatedFeedForward.Config(gate_up_proj=gate_up_proj, down_proj=down_proj).build()
-    return GatedFeedForward.Config(gate_up_proj=gate_up_proj, activation=activation, down_proj=down_proj).build()
+        return GatedDenseFeedForward.Config(
+            in_features=in_features,
+            hidden_features=hidden_features,
+            out_features=out_features,
+            bias=bias,
+            dtype=dtype,
+            out_dtype=out_dtype,
+        ).build()
+    return GatedDenseFeedForward.Config(
+        in_features=in_features,
+        hidden_features=hidden_features,
+        out_features=out_features,
+        activation=activation,
+        bias=bias,
+        dtype=dtype,
+        out_dtype=out_dtype,
+    ).build()
 
 
 def test_gated_feed_forward_init_builds_projections() -> None:
-    """Test that __init__ builds both projections from their configs."""
+    """Test that __init__ derives both projections from the config dimensions."""
     module = _build_gated_feed_forward()
 
     assert isinstance(module.gate_up_proj, Linear)
@@ -366,33 +398,11 @@ def test_gated_feed_forward_init_default_bias_applies_to_both_projections() -> N
 
 def test_gated_feed_forward_init_no_bias_removes_both_projection_biases() -> None:
     """Test that bias=False removes the bias from both projections."""
-    module = _build_gated_feed_forward(gate_up_bias=False, down_bias=False)
+    module = _build_gated_feed_forward(bias=False)
 
     assert module.gate_up_proj.bias is None
     assert module.down_proj.bias is None
     assert sorted(module.state_dict()) == ["down_proj.weight", "gate_up_proj.weight"]
-
-
-@pytest.mark.parametrize(
-    ("gate_up_bias", "down_bias"),
-    [(True, False), (False, True), (False, False)],
-    ids=["gate_up_only", "down_only", "neither"],
-)
-def test_gated_feed_forward_init_applies_bias_per_projection(gate_up_bias: bool, down_bias: bool) -> None:
-    """Test that each projection's bias follows its own config."""
-    module = _build_gated_feed_forward(gate_up_bias=gate_up_bias, down_bias=down_bias)
-
-    assert (module.gate_up_proj.bias is not None) is gate_up_bias
-    assert (module.down_proj.bias is not None) is down_bias
-
-
-def test_gated_feed_forward_init_rejects_mismatched_projection_widths() -> None:
-    """Test that the fused projection must emit twice the hidden width."""
-    with pytest.raises(ValueError, match="must equal"):
-        GatedFeedForward.Config(
-            gate_up_proj=Linear.Config(in_features=3, out_features=8),
-            down_proj=Linear.Config(in_features=5, out_features=4),
-        )
 
 
 def test_gated_feed_forward_init_respects_dtype() -> None:
@@ -417,7 +427,7 @@ def test_gated_feed_forward_init_uses_linear_initialization_bounds() -> None:
 
 
 def _reference_gated_forward(
-    module: GatedFeedForward,
+    module: GatedDenseFeedForward,
     input: torch.Tensor,
     activation: Callable[[torch.Tensor], torch.Tensor],
 ) -> torch.Tensor:
@@ -444,18 +454,11 @@ def test_gated_feed_forward_forward_matches_reference(input_shape: tuple[int, ..
     torch.testing.assert_close(output, expected)
 
 
-@pytest.mark.parametrize(
-    "bias",
-    [True, False, (True, False), (False, True)],
-    ids=["both", "neither", "gate_up_only", "down_only"],
-)
-def test_gated_feed_forward_forward_matches_reference_for_bias_configuration(
-    bias: bool | tuple[bool, bool],
-) -> None:
+@pytest.mark.parametrize("bias", [True, False], ids=["bias", "no_bias"])
+def test_gated_feed_forward_forward_matches_reference_for_bias_configuration(bias: bool) -> None:
     """Test that forward matches the reference for every bias configuration."""
     torch.manual_seed(0)
-    gate_up_bias, down_bias = (bias, bias) if isinstance(bias, bool) else bias
-    module = _build_gated_feed_forward(gate_up_bias=gate_up_bias, down_bias=down_bias)
+    module = _build_gated_feed_forward(bias=bias)
     input = torch.randn(2, 3)
 
     torch.testing.assert_close(module(input), _reference_gated_forward(module, input, F.silu))
@@ -473,7 +476,7 @@ def test_gated_feed_forward_forward_uses_configured_activation(inplace: bool) ->
 
 def test_gated_feed_forward_forward_activates_the_first_half() -> None:
     """Test that the activation applies to the first half of the fused output."""
-    module = _build_gated_feed_forward(1, 1, 1, gate_up_bias=False, down_bias=False)
+    module = _build_gated_feed_forward(1, 1, 1, bias=False)
     with torch.no_grad():
         module.gate_up_proj.weight.copy_(torch.tensor([[1.0], [2.0]]))
         module.down_proj.weight.fill_(1.0)
@@ -497,6 +500,24 @@ def test_gated_feed_forward_forward_preserves_dtype(dtype: torch.dtype) -> None:
     assert module(input).dtype is dtype
 
 
+@pytest.mark.parametrize(
+    "out_dtype",
+    [torch.float32, torch.float64, torch.bfloat16],
+    ids=["fp32", "fp64", "bf16"],
+)
+def test_gated_feed_forward_forward_casts_to_out_dtype(out_dtype: torch.dtype) -> None:
+    """Test that forward casts the output to the configured out_dtype."""
+    torch.manual_seed(0)
+    module = _build_gated_feed_forward(dtype=torch.float64, out_dtype=out_dtype)
+    input = torch.randn(2, 3, dtype=torch.float64)
+
+    output = module(input)
+    expected = _reference_gated_forward(module, input, F.silu).to(out_dtype)
+
+    assert output.dtype is out_dtype
+    torch.testing.assert_close(output, expected)
+
+
 def test_gated_feed_forward_forward_handles_empty_batch() -> None:
     """Test that an empty input produces an empty output."""
     module = _build_gated_feed_forward()
@@ -512,16 +533,11 @@ def test_gated_feed_forward_forward_rejects_wrong_input_width() -> None:
         module(torch.randn(2, 7))
 
 
-@pytest.mark.parametrize(
-    "bias",
-    [True, False, (True, False), (False, True)],
-    ids=["both", "neither", "gate_up_only", "down_only"],
-)
-def test_gated_feed_forward_forward_backward_computes_gradients(bias: bool | tuple[bool, bool]) -> None:
+@pytest.mark.parametrize("bias", [True, False], ids=["bias", "no_bias"])
+def test_gated_feed_forward_forward_backward_computes_gradients(bias: bool) -> None:
     """Test that forward supports autograd for the input and both projections."""
     torch.manual_seed(0)
-    gate_up_bias, down_bias = (bias, bias) if isinstance(bias, bool) else bias
-    module = _build_gated_feed_forward(gate_up_bias=gate_up_bias, down_bias=down_bias)
+    module = _build_gated_feed_forward(bias=bias)
     input = torch.randn(2, 3, requires_grad=True)
 
     output = module(input)
@@ -533,17 +549,15 @@ def test_gated_feed_forward_forward_backward_computes_gradients(bias: bool | tup
     assert module.gate_up_proj.weight.grad.shape == module.gate_up_proj.weight.shape
     assert module.down_proj.weight.grad is not None
     assert module.down_proj.weight.grad.shape == module.down_proj.weight.shape
-    if gate_up_bias:
+    if bias:
         assert module.gate_up_proj.bias is not None
         assert module.gate_up_proj.bias.grad is not None
         assert module.gate_up_proj.bias.grad.shape == module.gate_up_proj.bias.shape
-    else:
-        assert module.gate_up_proj.bias is None
-    if down_bias:
         assert module.down_proj.bias is not None
         assert module.down_proj.bias.grad is not None
         assert module.down_proj.bias.grad.shape == module.down_proj.bias.shape
     else:
+        assert module.gate_up_proj.bias is None
         assert module.down_proj.bias is None
 
 
@@ -562,7 +576,7 @@ def test_gated_feed_forward_forward_backward_reaches_activation_parameters() -> 
 
 
 # ==============================================================================
-# GroupedFeedForward
+# PlainGroupedFeedForward
 # ==============================================================================
 
 
@@ -578,39 +592,35 @@ def _build_grouped_feed_forward(
     out_features: int = 4,
     *,
     activation: Module.Config | None = None,
-    up_bias: bool = True,
-    down_bias: bool = True,
+    bias: bool = True,
     dtype: DType = None,
-    out_dtype: DType | tuple[DType, DType] = None,
-) -> GroupedFeedForward:
-    """Build a grouped feed-forward network from per-projection configs."""
-    if isinstance(out_dtype, tuple):
-        up_out_dtype, down_out_dtype = out_dtype
-    else:
-        up_out_dtype = down_out_dtype = out_dtype
-    up_proj = GroupedLinear.Config(
+    out_dtype: DType = None,
+) -> PlainGroupedFeedForward:
+    """Build a grouped feed-forward network from its model-level config."""
+    if activation is None:
+        return PlainGroupedFeedForward.Config(
+            num_groups=num_groups,
+            in_features=in_features,
+            hidden_features=hidden_features,
+            out_features=out_features,
+            bias=bias,
+            dtype=dtype,
+            out_dtype=out_dtype,
+        ).build()
+    return PlainGroupedFeedForward.Config(
         num_groups=num_groups,
         in_features=in_features,
-        out_features=hidden_features,
-        bias=up_bias,
-        dtype=dtype,
-        out_dtype=up_out_dtype,
-    )
-    down_proj = GroupedLinear.Config(
-        num_groups=num_groups,
-        in_features=hidden_features,
+        hidden_features=hidden_features,
         out_features=out_features,
-        bias=down_bias,
+        activation=activation,
+        bias=bias,
         dtype=dtype,
-        out_dtype=down_out_dtype,
-    )
-    if activation is None:
-        return GroupedFeedForward.Config(up_proj=up_proj, down_proj=down_proj).build()
-    return GroupedFeedForward.Config(up_proj=up_proj, activation=activation, down_proj=down_proj).build()
+        out_dtype=out_dtype,
+    ).build()
 
 
 def test_grouped_feed_forward_init_builds_projections() -> None:
-    """Test that __init__ builds both projections from their configs."""
+    """Test that __init__ derives both projections from the config dimensions."""
     module = _build_grouped_feed_forward(3, 8, 16, 4)
 
     assert isinstance(module.up_proj, GroupedLinear)
@@ -659,43 +669,11 @@ def test_grouped_feed_forward_init_default_bias_applies_to_both_projections() ->
 
 def test_grouped_feed_forward_init_no_bias_removes_both_projection_biases() -> None:
     """Test that bias=False removes the bias from both projections."""
-    module = _build_grouped_feed_forward(3, 8, 16, 4, up_bias=False, down_bias=False)
+    module = _build_grouped_feed_forward(3, 8, 16, 4, bias=False)
 
     assert module.up_proj.bias is None
     assert module.down_proj.bias is None
     assert sorted(module.state_dict()) == ["down_proj.weight", "up_proj.weight"]
-
-
-@pytest.mark.parametrize(
-    ("up_bias", "down_bias"),
-    [(True, False), (False, True), (False, False)],
-    ids=["up_only", "down_only", "neither"],
-)
-def test_grouped_feed_forward_init_applies_bias_per_projection(up_bias: bool, down_bias: bool) -> None:
-    """Test that each projection's bias follows its own config."""
-    module = _build_grouped_feed_forward(3, 8, 16, 4, up_bias=up_bias, down_bias=down_bias)
-
-    assert (module.up_proj.bias is not None) is up_bias
-    assert (module.down_proj.bias is not None) is down_bias
-    assert ("down_proj.bias" in module.state_dict()) is down_bias
-
-
-def test_grouped_feed_forward_init_rejects_mismatched_num_groups() -> None:
-    """Test that both projections must use the same number of groups."""
-    with pytest.raises(ValueError, match="num_groups"):
-        GroupedFeedForward.Config(
-            up_proj=GroupedLinear.Config(num_groups=3, in_features=8, out_features=16),
-            down_proj=GroupedLinear.Config(num_groups=2, in_features=16, out_features=4),
-        )
-
-
-def test_grouped_feed_forward_init_rejects_mismatched_projection_widths() -> None:
-    """Test that the projections must agree on the hidden width."""
-    with pytest.raises(ValueError, match="must equal"):
-        GroupedFeedForward.Config(
-            up_proj=GroupedLinear.Config(num_groups=3, in_features=8, out_features=16),
-            down_proj=GroupedLinear.Config(num_groups=3, in_features=15, out_features=4),
-        )
 
 
 def test_grouped_feed_forward_init_respects_dtype() -> None:
@@ -720,7 +698,7 @@ def test_grouped_feed_forward_init_uses_linear_initialization_bounds() -> None:
 
 
 def _reference_grouped_feed_forward(
-    module: GroupedFeedForward,
+    module: PlainGroupedFeedForward,
     input: torch.Tensor,
     offs: torch.Tensor | None,
     activation: Callable[[torch.Tensor], torch.Tensor],
@@ -753,7 +731,7 @@ def _reference_grouped_feed_forward(
 def test_grouped_feed_forward_forward_2d_matches_reference(bias: bool) -> None:
     """Test that 2D forward matches independent per-group feed-forward blocks."""
     torch.manual_seed(0)
-    module = _build_grouped_feed_forward(3, 8, 16, 4, up_bias=bias, down_bias=bias)
+    module = _build_grouped_feed_forward(3, 8, 16, 4, bias=bias)
     input = torch.randn(10, 8)
     offs = torch.tensor([2, 5, 10], dtype=torch.int32)
 
@@ -768,7 +746,7 @@ def test_grouped_feed_forward_forward_2d_matches_reference(bias: bool) -> None:
 def test_grouped_feed_forward_forward_3d_matches_reference(bias: bool) -> None:
     """Test that 3D forward matches independent per-group feed-forward blocks."""
     torch.manual_seed(0)
-    module = _build_grouped_feed_forward(3, 8, 16, 4, up_bias=bias, down_bias=bias)
+    module = _build_grouped_feed_forward(3, 8, 16, 4, bias=bias)
     input = torch.randn(3, 4, 8)
 
     output = module(input)
@@ -776,25 +754,6 @@ def test_grouped_feed_forward_forward_3d_matches_reference(bias: bool) -> None:
 
     assert output.shape == (3, 4, 4)
     torch.testing.assert_close(output, expected)
-
-
-@pytest.mark.parametrize(
-    "bias",
-    [(True, False), (False, True)],
-    ids=["up_only", "down_only"],
-)
-def test_grouped_feed_forward_forward_matches_reference_for_bias_configuration(bias: tuple[bool, bool]) -> None:
-    """Test that forward matches the reference for mixed bias configurations."""
-    torch.manual_seed(0)
-    up_bias, down_bias = bias
-    module = _build_grouped_feed_forward(3, 8, 16, 4, up_bias=up_bias, down_bias=down_bias)
-    input = torch.randn(10, 8)
-    offs = torch.tensor([2, 5, 10], dtype=torch.int32)
-
-    torch.testing.assert_close(
-        module(input, offs=offs),
-        _reference_grouped_feed_forward(module, input, offs, F.silu),
-    )
 
 
 @pytest.mark.parametrize("inplace", [False, True], ids=["silu", "inplace_silu"])
@@ -901,13 +860,11 @@ def test_grouped_feed_forward_forward_preserves_dtype(
 @pytest.mark.parametrize(
     "out_dtype",
     [
-        pytest.param(torch.bfloat16, id="scalar"),
-        pytest.param((torch.bfloat16, torch.bfloat16), id="pair"),
-        pytest.param((torch.bfloat16, None), id="down_none"),
-        pytest.param((None, torch.bfloat16), id="up_none"),
+        pytest.param(torch.bfloat16, id="bf16"),
+        pytest.param(None, id="none"),
     ],
 )
-def test_grouped_feed_forward_forward_accepts_valid_out_dtype(out_dtype: DType | tuple[DType, DType]) -> None:
+def test_grouped_feed_forward_forward_accepts_out_dtype(out_dtype: DType) -> None:
     """Test that a configured out_dtype preserves the output dtype and values."""
     module = _build_grouped_feed_forward(3, 8, 16, 4, dtype=torch.bfloat16, out_dtype=out_dtype)
     reference = _build_grouped_feed_forward(3, 8, 16, 4, dtype=torch.bfloat16)
@@ -920,31 +877,6 @@ def test_grouped_feed_forward_forward_accepts_valid_out_dtype(out_dtype: DType |
 
     assert output.dtype is torch.bfloat16
     torch.testing.assert_close(output, expected)
-
-
-@pytest.mark.parametrize(
-    "out_dtype",
-    [
-        pytest.param((torch.float32, torch.bfloat16), id="up_mismatch"),
-        pytest.param((torch.bfloat16, torch.float32), id="down_mismatch"),
-    ],
-)
-def test_grouped_feed_forward_forward_rejects_mismatched_out_dtype(
-    out_dtype: DType | tuple[DType, DType],
-) -> None:
-    """
-    Test that a mismatched configured out_dtype is rejected by the current GEMM kernels.
-
-    This is a known constraint of the grouped GEMM kernels. If the constraint
-    is relaxed in the future, this test will fail and the parameter should be
-    moved to ``test_grouped_feed_forward_forward_accepts_valid_out_dtype``.
-    """
-    module = _build_grouped_feed_forward(3, 8, 16, 4, dtype=torch.bfloat16, out_dtype=out_dtype)
-    input = torch.randn(10, 8, dtype=torch.bfloat16)
-    offs = torch.tensor([2, 5, 10], dtype=torch.int32)
-
-    with pytest.raises(RuntimeError, match="output dtype must match"):
-        module(input, offs=offs)
 
 
 def test_grouped_feed_forward_forward_rejects_wrong_input_width() -> None:
@@ -984,7 +916,7 @@ def test_grouped_feed_forward_forward_rejects_int64_offsets() -> None:
 def test_grouped_feed_forward_forward_backward_computes_gradients_2d(bias: bool) -> None:
     """Test that 2D forward supports autograd for all parameters."""
     torch.manual_seed(0)
-    module = _build_grouped_feed_forward(3, 8, 16, 4, up_bias=bias, down_bias=bias)
+    module = _build_grouped_feed_forward(3, 8, 16, 4, bias=bias)
     input = torch.randn(10, 8, requires_grad=True)
     offs = torch.tensor([2, 5, 10], dtype=torch.int32)
 
@@ -1058,43 +990,35 @@ def _build_gated_grouped_feed_forward(
     out_features: int = 4,
     *,
     activation: Module.Config | None = None,
-    gate_up_bias: bool = True,
-    down_bias: bool = True,
+    bias: bool = True,
     dtype: DType = None,
-    out_dtype: DType | tuple[DType, DType] = None,
+    out_dtype: DType = None,
 ) -> GatedGroupedFeedForward:
-    """Build a gated grouped feed-forward network from per-projection configs."""
-    if isinstance(out_dtype, tuple):
-        gate_up_out_dtype, down_out_dtype = out_dtype
-    else:
-        gate_up_out_dtype = down_out_dtype = out_dtype
-    gate_up_proj = GroupedLinear.Config(
+    """Build a gated grouped feed-forward network from its model-level config."""
+    if activation is None:
+        return GatedGroupedFeedForward.Config(
+            num_groups=num_groups,
+            in_features=in_features,
+            hidden_features=hidden_features,
+            out_features=out_features,
+            bias=bias,
+            dtype=dtype,
+            out_dtype=out_dtype,
+        ).build()
+    return GatedGroupedFeedForward.Config(
         num_groups=num_groups,
         in_features=in_features,
-        out_features=2 * hidden_features,
-        bias=gate_up_bias,
-        dtype=dtype,
-        out_dtype=gate_up_out_dtype,
-    )
-    down_proj = GroupedLinear.Config(
-        num_groups=num_groups,
-        in_features=hidden_features,
+        hidden_features=hidden_features,
         out_features=out_features,
-        bias=down_bias,
-        dtype=dtype,
-        out_dtype=down_out_dtype,
-    )
-    if activation is None:
-        return GatedGroupedFeedForward.Config(gate_up_proj=gate_up_proj, down_proj=down_proj).build()
-    return GatedGroupedFeedForward.Config(
-        gate_up_proj=gate_up_proj,
         activation=activation,
-        down_proj=down_proj,
+        bias=bias,
+        dtype=dtype,
+        out_dtype=out_dtype,
     ).build()
 
 
 def test_gated_grouped_feed_forward_init_builds_projections() -> None:
-    """Test that __init__ builds both projections from their configs."""
+    """Test that __init__ derives both projections from the config dimensions."""
     module = _build_gated_grouped_feed_forward(3, 8, 16, 4)
 
     assert isinstance(module.gate_up_proj, GroupedLinear)
@@ -1143,46 +1067,11 @@ def test_gated_grouped_feed_forward_init_default_bias_applies_to_both_projection
 
 def test_gated_grouped_feed_forward_init_no_bias_removes_both_projection_biases() -> None:
     """Test that bias=False removes the bias from both projections."""
-    module = _build_gated_grouped_feed_forward(3, 8, 16, 4, gate_up_bias=False, down_bias=False)
+    module = _build_gated_grouped_feed_forward(3, 8, 16, 4, bias=False)
 
     assert module.gate_up_proj.bias is None
     assert module.down_proj.bias is None
     assert sorted(module.state_dict()) == ["down_proj.weight", "gate_up_proj.weight"]
-
-
-@pytest.mark.parametrize(
-    ("gate_up_bias", "down_bias"),
-    [(True, False), (False, True), (False, False)],
-    ids=["gate_up_only", "down_only", "neither"],
-)
-def test_gated_grouped_feed_forward_init_applies_bias_per_projection(
-    gate_up_bias: bool,
-    down_bias: bool,
-) -> None:
-    """Test that each projection's bias follows its own config."""
-    module = _build_gated_grouped_feed_forward(3, 8, 16, 4, gate_up_bias=gate_up_bias, down_bias=down_bias)
-
-    assert (module.gate_up_proj.bias is not None) is gate_up_bias
-    assert (module.down_proj.bias is not None) is down_bias
-    assert ("down_proj.bias" in module.state_dict()) is down_bias
-
-
-def test_gated_grouped_feed_forward_init_rejects_mismatched_num_groups() -> None:
-    """Test that both projections must use the same number of groups."""
-    with pytest.raises(ValueError, match="num_groups"):
-        GatedGroupedFeedForward.Config(
-            gate_up_proj=GroupedLinear.Config(num_groups=3, in_features=8, out_features=32),
-            down_proj=GroupedLinear.Config(num_groups=2, in_features=16, out_features=4),
-        )
-
-
-def test_gated_grouped_feed_forward_init_rejects_mismatched_projection_widths() -> None:
-    """Test that the fused projection must emit twice the hidden width."""
-    with pytest.raises(ValueError, match="must equal"):
-        GatedGroupedFeedForward.Config(
-            gate_up_proj=GroupedLinear.Config(num_groups=3, in_features=8, out_features=30),
-            down_proj=GroupedLinear.Config(num_groups=3, in_features=16, out_features=4),
-        )
 
 
 def test_gated_grouped_feed_forward_init_respects_dtype() -> None:
@@ -1247,7 +1136,7 @@ def _reference_gated_grouped_feed_forward(
 def test_gated_grouped_feed_forward_forward_2d_matches_reference(bias: bool) -> None:
     """Test that 2D forward matches independent per-group gated blocks."""
     torch.manual_seed(0)
-    module = _build_gated_grouped_feed_forward(3, 8, 16, 4, gate_up_bias=bias, down_bias=bias)
+    module = _build_gated_grouped_feed_forward(3, 8, 16, 4, bias=bias)
     input = torch.randn(10, 8)
     offs = torch.tensor([2, 5, 10], dtype=torch.int32)
 
@@ -1262,7 +1151,7 @@ def test_gated_grouped_feed_forward_forward_2d_matches_reference(bias: bool) -> 
 def test_gated_grouped_feed_forward_forward_3d_matches_reference(bias: bool) -> None:
     """Test that 3D forward matches independent per-group gated blocks."""
     torch.manual_seed(0)
-    module = _build_gated_grouped_feed_forward(3, 8, 16, 4, gate_up_bias=bias, down_bias=bias)
+    module = _build_gated_grouped_feed_forward(3, 8, 16, 4, bias=bias)
     input = torch.randn(3, 4, 8)
 
     output = module(input)
@@ -1270,27 +1159,6 @@ def test_gated_grouped_feed_forward_forward_3d_matches_reference(bias: bool) -> 
 
     assert output.shape == (3, 4, 4)
     torch.testing.assert_close(output, expected)
-
-
-@pytest.mark.parametrize(
-    "bias",
-    [(True, False), (False, True)],
-    ids=["gate_up_only", "down_only"],
-)
-def test_gated_grouped_feed_forward_forward_matches_reference_for_bias_configuration(
-    bias: tuple[bool, bool],
-) -> None:
-    """Test that forward matches the reference for mixed bias configurations."""
-    torch.manual_seed(0)
-    gate_up_bias, down_bias = bias
-    module = _build_gated_grouped_feed_forward(3, 8, 16, 4, gate_up_bias=gate_up_bias, down_bias=down_bias)
-    input = torch.randn(10, 8)
-    offs = torch.tensor([2, 5, 10], dtype=torch.int32)
-
-    torch.testing.assert_close(
-        module(input, offs=offs),
-        _reference_gated_grouped_feed_forward(module, input, offs, F.silu),
-    )
 
 
 @pytest.mark.parametrize("inplace", [False, True], ids=["silu", "inplace_silu"])
@@ -1309,7 +1177,7 @@ def test_gated_grouped_feed_forward_forward_uses_configured_activation(inplace: 
 
 def test_gated_grouped_feed_forward_forward_activates_the_first_half() -> None:
     """Test that the activation applies to the first half of the fused output."""
-    module = _build_gated_grouped_feed_forward(1, 4, 4, 1, gate_up_bias=False, down_bias=False)
+    module = _build_gated_grouped_feed_forward(1, 4, 4, 1, bias=False)
     with torch.no_grad():
         module.gate_up_proj.weight[:4].fill_(0.25)
         module.gate_up_proj.weight[4:].fill_(0.5)
@@ -1412,13 +1280,11 @@ def test_gated_grouped_feed_forward_forward_preserves_dtype(
 @pytest.mark.parametrize(
     "out_dtype",
     [
-        pytest.param(torch.bfloat16, id="scalar"),
-        pytest.param((torch.bfloat16, torch.bfloat16), id="pair"),
-        pytest.param((torch.bfloat16, None), id="down_none"),
-        pytest.param((None, torch.bfloat16), id="gate_up_none"),
+        pytest.param(torch.bfloat16, id="bf16"),
+        pytest.param(None, id="none"),
     ],
 )
-def test_gated_grouped_feed_forward_forward_accepts_valid_out_dtype(out_dtype: DType | tuple[DType, DType]) -> None:
+def test_gated_grouped_feed_forward_forward_accepts_out_dtype(out_dtype: DType) -> None:
     """Test that a configured out_dtype preserves the output dtype and values."""
     module = _build_gated_grouped_feed_forward(3, 8, 16, 4, dtype=torch.bfloat16, out_dtype=out_dtype)
     reference = _build_gated_grouped_feed_forward(3, 8, 16, 4, dtype=torch.bfloat16)
@@ -1431,31 +1297,6 @@ def test_gated_grouped_feed_forward_forward_accepts_valid_out_dtype(out_dtype: D
 
     assert output.dtype is torch.bfloat16
     torch.testing.assert_close(output, expected)
-
-
-@pytest.mark.parametrize(
-    "out_dtype",
-    [
-        pytest.param((torch.float32, torch.bfloat16), id="gate_up_mismatch"),
-        pytest.param((torch.bfloat16, torch.float32), id="down_mismatch"),
-    ],
-)
-def test_gated_grouped_feed_forward_forward_rejects_mismatched_out_dtype(
-    out_dtype: DType | tuple[DType, DType],
-) -> None:
-    """
-    Test that a mismatched configured out_dtype is rejected by the current GEMM kernels.
-
-    This is a known constraint of the grouped GEMM kernels. If the constraint
-    is relaxed in the future, this test will fail and the parameter should be
-    moved to ``test_gated_grouped_feed_forward_forward_accepts_valid_out_dtype``.
-    """
-    module = _build_gated_grouped_feed_forward(3, 8, 16, 4, dtype=torch.bfloat16, out_dtype=out_dtype)
-    input = torch.randn(10, 8, dtype=torch.bfloat16)
-    offs = torch.tensor([2, 5, 10], dtype=torch.int32)
-
-    with pytest.raises(RuntimeError, match="output dtype must match"):
-        module(input, offs=offs)
 
 
 def test_gated_grouped_feed_forward_forward_rejects_wrong_input_width() -> None:
@@ -1495,7 +1336,7 @@ def test_gated_grouped_feed_forward_forward_rejects_int64_offsets() -> None:
 def test_gated_grouped_feed_forward_forward_backward_computes_gradients_2d(bias: bool) -> None:
     """Test that 2D forward supports autograd for all parameters."""
     torch.manual_seed(0)
-    module = _build_gated_grouped_feed_forward(3, 8, 16, 4, gate_up_bias=bias, down_bias=bias)
+    module = _build_gated_grouped_feed_forward(3, 8, 16, 4, bias=bias)
     input = torch.randn(10, 8, requires_grad=True)
     offs = torch.tensor([2, 5, 10], dtype=torch.int32)
 
@@ -1553,15 +1394,15 @@ def test_gated_grouped_feed_forward_forward_backward_reaches_activation_paramete
 
 
 # ==============================================================================
-# DispatchedFeedForwardBase
+# DispatchedFeedForward
 # ==============================================================================
 
 
-class _PassThroughDispatcher(TokenDispatcherBase):
+class _PassThroughDispatcher(TokenDispatcher):
     """A token dispatcher that passes tokens through unchanged."""
 
     @dataclass(frozen=True, slots=True, kw_only=True)
-    class Config(TokenDispatcherBase.Config["_PassThroughDispatcher"]):
+    class Config(TokenDispatcher.Config["_PassThroughDispatcher"]):
         """The config of ``_PassThroughDispatcher``."""
 
     def dispatch(
@@ -1587,37 +1428,35 @@ class _PassThroughDispatcher(TokenDispatcherBase):
         return tokens.reshape(*state.input_leading_dims, tokens.size(-1))
 
 
-class _TestDispatchedFeedForward(DispatchedFeedForwardBase):
+class _TestDispatchedFeedForward(DispatchedFeedForward):
     """A plain grouped dispatched feed-forward used to test the base class."""
 
     @dataclass(frozen=True, slots=True, kw_only=True)
-    class Config(DispatchedFeedForwardBase.Config["_TestDispatchedFeedForward"]):
+    class Config(DispatchedFeedForward.Config["_TestDispatchedFeedForward"]):
         """The config of ``_TestDispatchedFeedForward``."""
-
-        up_proj: GroupedLinear.Config
-
-        def __post_init__(self: Self) -> None:
-            """Validate the plain projection against the down projection."""
-            super().__post_init__()
-            if self.up_proj.num_groups != self.down_proj.num_groups:
-                raise ValueError
-            if self.up_proj.out_features != self.down_proj.in_features:
-                raise ValueError
-
-        @property
-        def in_features(self: Self) -> int:
-            """Return the size of each input sample."""
-            return self.up_proj.in_features
 
     def __init__(self: Self, config: _TestDispatchedFeedForward.Config) -> None:
         """Initialize the test dispatched feed-forward from its config."""
         super().__init__(config)
-        self.up_proj = config.up_proj.build()
+        self.up_proj = GroupedLinear.Config(
+            num_groups=config.dispatcher.num_groups,
+            in_features=config.in_features,
+            out_features=config.hidden_features,
+            bias=config.bias,
+            device=config.device,
+            dtype=config.dtype,
+            out_dtype=config.out_dtype,
+        ).build()
 
     @property
     def in_features(self: Self) -> int:
         """Return the size of each input sample."""
         return self.up_proj.in_features
+
+    @property
+    def out_features(self: Self) -> int:
+        """Return the size of each output sample."""
+        return self.down_proj.out_features
 
     def _hidden_project_then_activate(
         self: Self,
@@ -1632,35 +1471,23 @@ class _TestDispatchedFeedForward(DispatchedFeedForwardBase):
 def _build_base_test_dispatched_feed_forward(
     *,
     score_absorption: bool = False,
-    down_bias: bool = False,
-    dispatcher_groups: int = 1,
-    down_groups: int = 1,
+    bias: bool = False,
 ) -> _TestDispatchedFeedForward:
     """Build the test dispatched feed-forward from its config."""
     return _TestDispatchedFeedForward.Config(
-        dispatcher=_PassThroughDispatcher.Config(num_groups=dispatcher_groups),
-        activation=SiLU.Config(),
-        up_proj=GroupedLinear.Config(num_groups=down_groups, in_features=8, out_features=16),
-        down_proj=GroupedLinear.Config(
-            num_groups=down_groups,
-            in_features=16,
-            out_features=4,
-            bias=down_bias,
-        ),
+        dispatcher=_PassThroughDispatcher.Config(num_groups=1),
+        in_features=8,
+        hidden_features=16,
+        out_features=4,
+        bias=bias,
         score_absorption=score_absorption,
     ).build()
 
 
-def test_dispatched_feed_forward_base_rejects_mismatched_groups() -> None:
-    """Test that the dispatcher's groups must match the down projection."""
-    with pytest.raises(ValueError, match="num_groups"):
-        _build_base_test_dispatched_feed_forward(dispatcher_groups=2, down_groups=1)
-
-
-def test_dispatched_feed_forward_base_rejects_absorption_with_down_bias() -> None:
-    """Test that score absorption requires a bias-free down projection."""
+def test_dispatched_feed_forward_base_rejects_absorption_with_bias() -> None:
+    """Test that score absorption requires bias-free projections."""
     with pytest.raises(ValueError, match="score_absorption"):
-        _build_base_test_dispatched_feed_forward(score_absorption=True, down_bias=True)
+        _build_base_test_dispatched_feed_forward(score_absorption=True, bias=True)
 
 
 def test_dispatched_feed_forward_base_init_builds_modules() -> None:
@@ -1671,6 +1498,8 @@ def test_dispatched_feed_forward_base_init_builds_modules() -> None:
     assert isinstance(module.up_proj, GroupedLinear)
     assert isinstance(module.down_proj, GroupedLinear)
     assert isinstance(module.activation, SiLU)
+    assert module.up_proj.num_groups == 1
+    assert module.down_proj.num_groups == 1
     assert module.in_features == 8
     assert module.out_features == 4
     assert module.score_absorption is False
@@ -1680,8 +1509,9 @@ def test_dispatched_feed_forward_base_config_defaults_to_silu() -> None:
     """Test that the base config defaults to a SiLU activation."""
     config = _TestDispatchedFeedForward.Config(
         dispatcher=_PassThroughDispatcher.Config(num_groups=1),
-        up_proj=GroupedLinear.Config(num_groups=1, in_features=8, out_features=16),
-        down_proj=GroupedLinear.Config(num_groups=1, in_features=16, out_features=4),
+        in_features=8,
+        hidden_features=16,
+        out_features=4,
     )
 
     assert isinstance(config.activation, SiLU.Config)
@@ -1689,7 +1519,7 @@ def test_dispatched_feed_forward_base_config_defaults_to_silu() -> None:
 
 def test_dispatched_feed_forward_base_forward_applies_scores_after_down() -> None:
     """Test that non-absorbed forward weights the down-projection output."""
-    module = _build_base_test_dispatched_feed_forward(down_bias=True)
+    module = _build_base_test_dispatched_feed_forward(bias=True)
     tokens = torch.randn(4, 8)
     group_scores = torch.tensor([[0.5], [0.25], [1.0], [0.0]])
     group_indices = torch.zeros(4, 1, dtype=torch.int64)
@@ -1721,7 +1551,7 @@ def test_dispatched_feed_forward_base_score_absorption_matches_post_weighting() 
 
 
 # ==============================================================================
-# DispatchedFeedForward
+# PlainDispatchedFeedForward
 # ==============================================================================
 
 
@@ -1733,73 +1563,45 @@ def _build_dispatched_feed_forward_config(
     *,
     device: torch.device | None = None,
     gated: bool = False,
-) -> DispatchedFeedForwardBase.Config:
+) -> DispatchedFeedForward.Config:
     """Build a dispatched feed-forward config."""
     if gated:
         return GatedDispatchedFeedForward.Config(
             dispatcher=LocalTokenDispatcher.Config(num_groups=num_groups, stable_permutation=True),
-            activation=SiLU.Config(),
-            gate_up_proj=GroupedLinear.Config(
-                num_groups=num_groups,
-                in_features=in_features,
-                out_features=2 * hidden_features,
-                device=device,
-            ),
-            down_proj=GroupedLinear.Config(
-                num_groups=num_groups,
-                in_features=hidden_features,
-                out_features=out_features,
-                device=device,
-            ),
-        )
-
-    return DispatchedFeedForward.Config(
-        dispatcher=LocalTokenDispatcher.Config(num_groups=num_groups, stable_permutation=True),
-        activation=SiLU.Config(),
-        up_proj=GroupedLinear.Config(
-            num_groups=num_groups,
             in_features=in_features,
-            out_features=hidden_features,
-            device=device,
-        ),
-        down_proj=GroupedLinear.Config(
-            num_groups=num_groups,
-            in_features=hidden_features,
+            hidden_features=hidden_features,
             out_features=out_features,
             device=device,
-        ),
+        )
+
+    return PlainDispatchedFeedForward.Config(
+        dispatcher=LocalTokenDispatcher.Config(num_groups=num_groups, stable_permutation=True),
+        in_features=in_features,
+        hidden_features=hidden_features,
+        out_features=out_features,
+        device=device,
     )
 
 
 def _build_test_dispatched_feed_forward(
     *,
     score_absorption: bool = False,
-    down_bias: bool = False,
-) -> DispatchedFeedForward:
+    bias: bool = False,
+) -> PlainDispatchedFeedForward:
     """Build a dispatched feed-forward with a pass-through dispatcher."""
-    return DispatchedFeedForward.Config(
+    return PlainDispatchedFeedForward.Config(
         dispatcher=_PassThroughDispatcher.Config(num_groups=1),
-        activation=SiLU.Config(),
-        up_proj=GroupedLinear.Config(num_groups=1, in_features=8, out_features=16),
-        down_proj=GroupedLinear.Config(num_groups=1, in_features=16, out_features=4, bias=down_bias),
+        in_features=8,
+        hidden_features=16,
+        out_features=4,
+        bias=bias,
         score_absorption=score_absorption,
     ).build()
 
 
 def test_dispatched_feed_forward_binds_its_config() -> None:
-    """Test that the config is bound to DispatchedFeedForward."""
-    assert DispatchedFeedForward.Config._owner is DispatchedFeedForward
-
-
-def test_dispatched_feed_forward_config_rejects_mismatched_group_counts() -> None:
-    """Test that the dispatcher and up-projection group counts must agree."""
-    with pytest.raises(ValueError, match=r"up_proj\.num_groups"):
-        DispatchedFeedForward.Config(
-            dispatcher=LocalTokenDispatcher.Config(num_groups=3),
-            activation=SiLU.Config(),
-            up_proj=GroupedLinear.Config(num_groups=4, in_features=8, out_features=16),
-            down_proj=GroupedLinear.Config(num_groups=3, in_features=16, out_features=4),
-        )
+    """Test that the config is bound to PlainDispatchedFeedForward."""
+    assert PlainDispatchedFeedForward.Config._owner is PlainDispatchedFeedForward
 
 
 def test_dispatched_feed_forward_init_builds_modules() -> None:
@@ -1810,13 +1612,16 @@ def test_dispatched_feed_forward_init_builds_modules() -> None:
     assert isinstance(module.activation, SiLU)
     assert isinstance(module.up_proj, GroupedLinear)
     assert isinstance(module.down_proj, GroupedLinear)
+    assert module.up_proj.num_groups == 1
+    assert module.down_proj.num_groups == 1
+    assert module.up_proj.out_features == 16
     assert module.in_features == 8
     assert module.out_features == 4
 
 
 def test_dispatched_feed_forward_forward_applies_scores_after_down() -> None:
     """Test that non-absorbed forward weights the down-projection output."""
-    module = _build_test_dispatched_feed_forward(down_bias=True)
+    module = _build_test_dispatched_feed_forward(bias=True)
     tokens = torch.randn(4, 8)
     group_scores = torch.tensor([[0.5], [0.25], [1.0], [0.0]])
     group_indices = torch.zeros(4, 1, dtype=torch.int64)
@@ -1872,14 +1677,15 @@ def test_dispatched_feed_forward_forward_backward_reaches_parameters(score_absor
 def _build_test_gated_dispatched_feed_forward(
     *,
     score_absorption: bool = False,
-    down_bias: bool = False,
+    bias: bool = False,
 ) -> GatedDispatchedFeedForward:
     """Build a gated dispatched feed-forward with a pass-through dispatcher."""
     return GatedDispatchedFeedForward.Config(
         dispatcher=_PassThroughDispatcher.Config(num_groups=1),
-        activation=SiLU.Config(),
-        gate_up_proj=GroupedLinear.Config(num_groups=1, in_features=8, out_features=32),
-        down_proj=GroupedLinear.Config(num_groups=1, in_features=16, out_features=4, bias=down_bias),
+        in_features=8,
+        hidden_features=16,
+        out_features=4,
+        bias=bias,
         score_absorption=score_absorption,
     ).build()
 
@@ -1887,28 +1693,6 @@ def _build_test_gated_dispatched_feed_forward(
 def test_gated_dispatched_feed_forward_binds_its_config() -> None:
     """Test that the config is bound to GatedDispatchedFeedForward."""
     assert GatedDispatchedFeedForward.Config._owner is GatedDispatchedFeedForward
-
-
-def test_gated_dispatched_feed_forward_config_rejects_mismatched_group_counts() -> None:
-    """Test that the dispatcher and fused projection group counts must agree."""
-    with pytest.raises(ValueError, match=r"gate_up_proj\.num_groups"):
-        GatedDispatchedFeedForward.Config(
-            dispatcher=LocalTokenDispatcher.Config(num_groups=3),
-            activation=SiLU.Config(),
-            gate_up_proj=GroupedLinear.Config(num_groups=4, in_features=8, out_features=32),
-            down_proj=GroupedLinear.Config(num_groups=3, in_features=16, out_features=4),
-        )
-
-
-def test_gated_dispatched_feed_forward_config_rejects_mismatched_hidden_width() -> None:
-    """Test that the fused projection must emit twice the down-projection width."""
-    with pytest.raises(ValueError, match=r"twice down_proj\.in_features"):
-        GatedDispatchedFeedForward.Config(
-            dispatcher=LocalTokenDispatcher.Config(num_groups=3),
-            activation=SiLU.Config(),
-            gate_up_proj=GroupedLinear.Config(num_groups=3, in_features=8, out_features=30),
-            down_proj=GroupedLinear.Config(num_groups=3, in_features=16, out_features=4),
-        )
 
 
 def test_gated_dispatched_feed_forward_init_builds_modules() -> None:
@@ -1919,13 +1703,16 @@ def test_gated_dispatched_feed_forward_init_builds_modules() -> None:
     assert isinstance(module.activation, SiLU)
     assert isinstance(module.gate_up_proj, GroupedLinear)
     assert isinstance(module.down_proj, GroupedLinear)
+    assert module.gate_up_proj.num_groups == 1
+    assert module.down_proj.num_groups == 1
+    assert module.gate_up_proj.out_features == 32
     assert module.in_features == 8
     assert module.out_features == 4
 
 
 def test_gated_dispatched_feed_forward_forward_applies_scores_after_down() -> None:
     """Test that non-absorbed forward weights the down-projection output."""
-    module = _build_test_gated_dispatched_feed_forward(down_bias=True)
+    module = _build_test_gated_dispatched_feed_forward(bias=True)
     tokens = torch.randn(4, 8)
     group_scores = torch.tensor([[0.5], [0.25], [1.0], [0.0]])
     group_indices = torch.zeros(4, 1, dtype=torch.int64)
@@ -2054,7 +1841,7 @@ def test_routed_feed_forward_init_builds_modules(gated_dispatched: bool) -> None
     if gated_dispatched:
         assert isinstance(module.dispatched_feed_forward, GatedDispatchedFeedForward)
     else:
-        assert isinstance(module.dispatched_feed_forward, DispatchedFeedForward)
+        assert isinstance(module.dispatched_feed_forward, PlainDispatchedFeedForward)
     assert module.router.num_groups == 3
     assert module.dispatched_feed_forward.dispatcher.num_groups == 3
 
@@ -2098,7 +1885,7 @@ def test_routed_feed_forward_forward_backward_reaches_parameters(
     if isinstance(dispatched, GatedDispatchedFeedForward):
         assert dispatched.gate_up_proj.weight.grad is not None
     else:
-        assert isinstance(dispatched, DispatchedFeedForward)
+        assert isinstance(dispatched, PlainDispatchedFeedForward)
         assert dispatched.up_proj.weight.grad is not None
 
 
@@ -2117,17 +1904,11 @@ def _build_mixture_of_feed_forwards_config(
     """Build a mixture-of-feed-forwards config."""
     shared_feed_forward = None
     if with_shared:
-        shared_feed_forward = FeedForward.Config(
-            up_proj=Linear.Config(
-                in_features=shared_in_features,
-                out_features=16,
-                device=device,
-            ),
-            down_proj=Linear.Config(
-                in_features=16,
-                out_features=shared_out_features,
-                device=device,
-            ),
+        shared_feed_forward = PlainDenseFeedForward.Config(
+            in_features=shared_in_features,
+            hidden_features=16,
+            out_features=shared_out_features,
+            device=device,
         )
 
     return MixtureOfFeedForwards.Config(
@@ -2181,7 +1962,7 @@ def test_mixture_of_feed_forwards_init_builds_modules() -> None:
     """Test that __init__ builds the routed and optional shared networks."""
     module = _build_mixture_of_feed_forwards()
     assert isinstance(module.routed_feed_forward, RoutedFeedForward)
-    assert isinstance(module.shared_feed_forward, FeedForward)
+    assert isinstance(module.shared_feed_forward, PlainDenseFeedForward)
 
     no_shared = _build_mixture_of_feed_forwards(with_shared=False)
     assert isinstance(no_shared.routed_feed_forward, RoutedFeedForward)
@@ -2206,7 +1987,7 @@ def test_mixture_of_feed_forwards_forward_with_shared_adds_outputs(device: torch
     """Test that forward adds the shared output and backward reaches all parameters."""
     module = _build_mixture_of_feed_forwards(device=device)
     shared = module.shared_feed_forward
-    assert isinstance(shared, FeedForward)
+    assert isinstance(shared, PlainDenseFeedForward)
     input = torch.randn(5, 8, device=device, requires_grad=True)
 
     output = module(input)
@@ -2232,37 +2013,25 @@ def test_mixture_of_feed_forwards_forward_with_shared_adds_outputs(device: torch
     ("config", "expected_in_features", "expected_out_features"),
     [
         pytest.param(
-            FeedForward.Config(
-                up_proj=Linear.Config(in_features=8, out_features=16),
-                down_proj=Linear.Config(in_features=16, out_features=4),
-            ),
+            PlainDenseFeedForward.Config(in_features=8, hidden_features=16, out_features=4),
             8,
             4,
             id="feed_forward",
         ),
         pytest.param(
-            GatedFeedForward.Config(
-                gate_up_proj=Linear.Config(in_features=8, out_features=32),
-                down_proj=Linear.Config(in_features=16, out_features=4),
-            ),
+            GatedDenseFeedForward.Config(in_features=8, hidden_features=16, out_features=4),
             8,
             4,
             id="gated_feed_forward",
         ),
         pytest.param(
-            GroupedFeedForward.Config(
-                up_proj=GroupedLinear.Config(num_groups=3, in_features=8, out_features=16),
-                down_proj=GroupedLinear.Config(num_groups=3, in_features=16, out_features=4),
-            ),
+            PlainGroupedFeedForward.Config(num_groups=3, in_features=8, hidden_features=16, out_features=4),
             8,
             4,
             id="grouped_feed_forward",
         ),
         pytest.param(
-            GatedGroupedFeedForward.Config(
-                gate_up_proj=GroupedLinear.Config(num_groups=3, in_features=8, out_features=32),
-                down_proj=GroupedLinear.Config(num_groups=3, in_features=16, out_features=4),
-            ),
+            GatedGroupedFeedForward.Config(num_groups=3, in_features=8, hidden_features=16, out_features=4),
             8,
             4,
             id="gated_grouped_feed_forward",
@@ -2285,9 +2054,9 @@ def test_mixture_of_feed_forwards_forward_with_shared_adds_outputs(device: torch
     ],
 )
 def test_feed_forward_shape_properties(
-    config: FeedForwardBase.Config
-    | GroupedFeedForwardBase.Config
-    | DispatchedFeedForwardBase.Config
+    config: FeedForward.Config
+    | GroupedFeedForward.Config
+    | DispatchedFeedForward.Config
     | RoutedFeedForward.Config
     | MixtureOfFeedForwards.Config,
     expected_in_features: int,

@@ -5,16 +5,18 @@
 
 from mokit.nn.modules.activation import PReLU, SiLU
 from mokit.nn.modules.feed_forward import (
+    DenseFeedForward,
     DispatchedFeedForward,
-    DispatchedFeedForwardBase,
     FeedForward,
-    FeedForwardBase,
+    GatedDenseFeedForward,
     GatedDispatchedFeedForward,
     GatedFeedForward,
     GatedGroupedFeedForward,
     GroupedFeedForward,
-    GroupedFeedForwardBase,
     MixtureOfFeedForwards,
+    PlainDenseFeedForward,
+    PlainDispatchedFeedForward,
+    PlainGroupedFeedForward,
     RoutedFeedForward,
 )
 from mokit.nn.modules.linear import BatchedLinear, GroupedLinear, Identity, Linear
@@ -23,7 +25,7 @@ from mokit.nn.modules.normalization import RMSNorm
 from mokit.nn.modules.rope import PartialRotaryPositionEmbedding, RotaryPositionEmbedding
 from mokit.nn.modules.token_routing import (
     LocalTokenDispatcher,
-    TokenDispatcherBase,
+    TokenDispatcher,
     TokenDispatchState,
     TopKGroupSelector,
     TopKTokenRouter,
@@ -31,15 +33,14 @@ from mokit.nn.modules.token_routing import (
 
 __all__ = [
     "BatchedLinear",
+    "DenseFeedForward",
     "DispatchedFeedForward",
-    "DispatchedFeedForwardBase",
     "FeedForward",
-    "FeedForwardBase",
+    "GatedDenseFeedForward",
     "GatedDispatchedFeedForward",
     "GatedFeedForward",
     "GatedGroupedFeedForward",
     "GroupedFeedForward",
-    "GroupedFeedForwardBase",
     "GroupedLinear",
     "Identity",
     "Linear",
@@ -48,12 +49,15 @@ __all__ = [
     "Module",
     "PReLU",
     "PartialRotaryPositionEmbedding",
+    "PlainDenseFeedForward",
+    "PlainDispatchedFeedForward",
+    "PlainGroupedFeedForward",
     "RMSNorm",
     "RotaryPositionEmbedding",
     "RoutedFeedForward",
     "SiLU",
     "TokenDispatchState",
-    "TokenDispatcherBase",
+    "TokenDispatcher",
     "TopKGroupSelector",
     "TopKTokenRouter",
 ]

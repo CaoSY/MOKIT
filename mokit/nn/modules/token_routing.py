@@ -334,7 +334,7 @@ class TopKTokenRouter(Module):
 @dataclass(frozen=True, slots=True, kw_only=True)
 class TokenDispatchState(MokitConfigBase):
     """
-    State produced by :meth:`TokenDispatcherBase.dispatch`.
+    State produced by :meth:`TokenDispatcher.dispatch`.
 
     ``N`` is the number of dispatched rows.
 
@@ -350,13 +350,13 @@ class TokenDispatchState(MokitConfigBase):
     input_leading_dims: torch.Size
 
 
-class TokenDispatcherBase(Module, abc.ABC):
+class TokenDispatcher(Module, abc.ABC):
     """The base class for token dispatcher implementations."""
 
     @dataclass(frozen=True, slots=True, kw_only=True)
-    class Config[OwnerType: TokenDispatcherBase = TokenDispatcherBase](Module.Config[OwnerType], abc.ABC):
+    class Config[OwnerType: TokenDispatcher = TokenDispatcher](Module.Config[OwnerType], abc.ABC):
         """
-        The base config of ``TokenDispatcherBase``.
+        The base config of ``TokenDispatcher``.
 
         Attributes:
             num_groups: Number of groups in the routing space. Must be positive.
@@ -378,7 +378,7 @@ class TokenDispatcherBase(Module, abc.ABC):
             if self.num_groups <= 0:
                 raise ValueError(f"num_groups must be positive, got {self.num_groups}.")
 
-    def __init__(self: Self, config: TokenDispatcherBase.Config) -> None:
+    def __init__(self: Self, config: TokenDispatcher.Config) -> None:
         """Initialize the common dispatcher state from its config."""
         super().__init__()
         self.num_groups = config.num_groups
@@ -423,7 +423,7 @@ class TokenDispatcherBase(Module, abc.ABC):
         """
 
 
-class LocalTokenDispatcher(TokenDispatcherBase):
+class LocalTokenDispatcher(TokenDispatcher):
     """
     A local, dropless token dispatcher.
 
@@ -451,12 +451,12 @@ class LocalTokenDispatcher(TokenDispatcherBase):
     """
 
     @dataclass(frozen=True, slots=True, kw_only=True)
-    class Config(TokenDispatcherBase.Config["LocalTokenDispatcher"]):
+    class Config(TokenDispatcher.Config["LocalTokenDispatcher"]):
         """
         The config of ``LocalTokenDispatcher``.
 
         It inherits ``num_groups`` and ``stable_permutation`` from
-        ``TokenDispatcherBase.Config``.
+        ``TokenDispatcher.Config``.
 
         """
 
