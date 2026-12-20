@@ -22,7 +22,11 @@ from mokit.nn.modules.feed_forward import (
 from mokit.nn.modules.linear import BatchedLinear, GroupedLinear, Identity, Linear
 from mokit.nn.modules.module import Module
 from mokit.nn.modules.normalization import RMSNorm
-from mokit.nn.modules.rope import PartialRotaryPositionEmbedding, RotaryPositionEmbedding
+from mokit.nn.modules.position_embedding import (
+    PartialRotaryPositionEmbedding,
+    PositionEmbedding,
+    RotaryPositionEmbedding,
+)
 from mokit.nn.modules.token_routing import (
     LocalTokenDispatcher,
     TokenDispatcher,
@@ -52,6 +56,7 @@ __all__ = [
     "PlainDenseFeedForward",
     "PlainDispatchedFeedForward",
     "PlainGroupedFeedForward",
+    "PositionEmbedding",
     "RMSNorm",
     "RotaryPositionEmbedding",
     "RoutedFeedForward",
