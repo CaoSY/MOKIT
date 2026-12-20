@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 CaoSY
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Tests for :mod:`mokit.nn.modules.rope`."""
+"""Tests for :mod:`mokit.nn.modules.position_embedding`."""
 
 import dataclasses
 from typing import Any, Literal, cast
@@ -9,7 +9,25 @@ from typing import Any, Literal, cast
 import pytest
 import torch
 
-from mokit.nn.modules.rope import PartialRotaryPositionEmbedding, RotaryPositionEmbedding
+from mokit.nn.modules.position_embedding import (
+    PartialRotaryPositionEmbedding,
+    PositionEmbedding,
+    RotaryPositionEmbedding,
+)
+
+# ==============================================================================
+# PositionEmbedding
+# ==============================================================================
+
+
+def test_position_embedding_hierarchy() -> None:
+    """Test that rotary variants inherit the position embedding base."""
+    assert PositionEmbedding.Config._owner is PositionEmbedding
+    assert issubclass(RotaryPositionEmbedding, PositionEmbedding)
+    assert issubclass(PartialRotaryPositionEmbedding, PositionEmbedding)
+    assert issubclass(RotaryPositionEmbedding.Config, PositionEmbedding.Config)
+    assert issubclass(PartialRotaryPositionEmbedding.Config, PositionEmbedding.Config)
+
 
 # ==============================================================================
 # RotaryPositionEmbedding

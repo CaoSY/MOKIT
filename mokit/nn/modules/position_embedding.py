@@ -1,8 +1,9 @@
 # SPDX-FileCopyrightText: 2026 CaoSY
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Configurable rotary position embedding."""
+"""Configurable position embeddings."""
 
+import abc
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Literal, Self
@@ -14,7 +15,15 @@ from mokit.nn.modules.module import Module
 from mokit.types import DType
 
 
-class RotaryPositionEmbedding(Module):
+class PositionEmbedding(Module, abc.ABC):
+    """The base class for position embeddings."""
+
+    @dataclass(frozen=True, slots=True, kw_only=True)
+    class Config[OwnerType: PositionEmbedding = PositionEmbedding](Module.Config[OwnerType]):
+        """The base config of ``PositionEmbedding``."""
+
+
+class RotaryPositionEmbedding(PositionEmbedding):
     r"""
     Apply rotary position embeddings to one or more tensors.
 
@@ -56,7 +65,7 @@ class RotaryPositionEmbedding(Module):
     """
 
     @dataclass(frozen=True, slots=True, kw_only=True)
-    class Config[OwnerType: RotaryPositionEmbedding = RotaryPositionEmbedding](Module.Config[OwnerType]):
+    class Config[OwnerType: RotaryPositionEmbedding = RotaryPositionEmbedding](PositionEmbedding.Config[OwnerType]):
         """
         The config of ``RotaryPositionEmbedding``.
 
