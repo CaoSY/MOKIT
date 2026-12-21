@@ -151,6 +151,16 @@ class ScaledDotProductAttention(InnerAttention):
         )
         return output.transpose(-3, -2)
 
+    def extra_repr(self: Self) -> str:
+        """
+        Return the extra representation of the module.
+
+        Returns:
+            A string describing the module configuration.
+
+        """
+        return f"is_causal={self.is_causal}, dropout_p={self.dropout_p}, scale={self.scale}"
+
 
 class Attention(Module, abc.ABC):
     """The base class for attention modules."""
@@ -326,3 +336,18 @@ class FullAttention(Attention):
         output = self.output_proj(output.flatten(-2))
 
         return output
+
+    def extra_repr(self: Self) -> str:
+        """
+        Return the extra representation of the module.
+
+        Returns:
+            A string describing the module configuration.
+
+        """
+        return (
+            f"in_features={self.in_features}, out_features={self.out_features}, "
+            f"num_query_heads={self.num_query_heads}, num_key_value_heads={self.num_key_value_heads}, "
+            f"query_head_features={self.query_head_features}, value_head_features={self.value_head_features}, "
+            f"bias={self.query_proj.bias is not None}"
+        )

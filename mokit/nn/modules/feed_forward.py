@@ -56,8 +56,18 @@ class FeedForward(Module, abc.ABC):
 
     @property
     @abc.abstractmethod
+    def hidden_features(self: Self) -> int:
+        """Return the size of the hidden projection."""
+
+    @property
+    @abc.abstractmethod
     def out_features(self: Self) -> int:
         """Return the size of each output sample."""
+
+    @property
+    @abc.abstractmethod
+    def bias(self: Self) -> bool:
+        """Return whether the projections learn additive biases."""
 
 
 class DenseFeedForward(FeedForward, abc.ABC):
@@ -72,6 +82,26 @@ class DenseFeedForward(FeedForward, abc.ABC):
         and output dtype from ``FeedForward.Config``.
 
         """
+
+    down_proj: Linear
+
+    @property
+    def bias(self: Self) -> bool:
+        """Return whether the projections learn additive biases."""
+        return self.down_proj.bias is not None
+
+    def extra_repr(self: Self) -> str:
+        """
+        Return the extra representation of the module.
+
+        Returns:
+            A string describing the module configuration.
+
+        """
+        return (
+            f"in_features={self.in_features}, hidden_features={self.hidden_features}, "
+            f"out_features={self.out_features}, bias={self.bias}"
+        )
 
 
 class PlainDenseFeedForward(DenseFeedForward):
@@ -159,6 +189,11 @@ class PlainDenseFeedForward(DenseFeedForward):
     def in_features(self: Self) -> int:
         """Return the size of each input sample."""
         return self.up_proj.in_features
+
+    @property
+    def hidden_features(self: Self) -> int:
+        """Return the size of the hidden projection."""
+        return self.up_proj.out_features
 
     @property
     def out_features(self: Self) -> int:
@@ -295,6 +330,11 @@ class GatedDenseFeedForward(DenseFeedForward, GatedFeedForward):
         return self.gate_up_proj.in_features
 
     @property
+    def hidden_features(self: Self) -> int:
+        """Return the size of the hidden projection."""
+        return self.down_proj.in_features
+
+    @property
     def out_features(self: Self) -> int:
         """Return the size of each output sample."""
         return self.down_proj.out_features
@@ -338,6 +378,27 @@ class GroupedFeedForward(FeedForward, abc.ABC):
     @abc.abstractmethod
     def num_groups(self: Self) -> int:
         """Return the number of groups."""
+
+    down_proj: GroupedLinear
+
+    @property
+    def bias(self: Self) -> bool:
+        """Return whether the projections learn additive biases."""
+        return self.down_proj.bias is not None
+
+    def extra_repr(self: Self) -> str:
+        """
+        Return the extra representation of the module.
+
+        Returns:
+            A string describing the module configuration.
+
+        """
+        return (
+            f"num_groups={self.num_groups}, in_features={self.in_features}, "
+            f"hidden_features={self.hidden_features}, out_features={self.out_features}, "
+            f"bias={self.bias}"
+        )
 
 
 class PlainGroupedFeedForward(GroupedFeedForward):
@@ -449,6 +510,11 @@ class PlainGroupedFeedForward(GroupedFeedForward):
     def in_features(self: Self) -> int:
         """Return the size of each input sample."""
         return self.up_proj.in_features
+
+    @property
+    def hidden_features(self: Self) -> int:
+        """Return the size of the hidden projection."""
+        return self.up_proj.out_features
 
     @property
     def out_features(self: Self) -> int:
@@ -602,6 +668,11 @@ class GatedGroupedFeedForward(GroupedFeedForward, GatedFeedForward):
     def in_features(self: Self) -> int:
         """Return the size of each input sample."""
         return self.gate_up_proj.in_features
+
+    @property
+    def hidden_features(self: Self) -> int:
+        """Return the size of the hidden projection."""
+        return self.down_proj.in_features
 
     @property
     def out_features(self: Self) -> int:
@@ -760,6 +831,25 @@ class DispatchedFeedForward(FeedForward, abc.ABC):
         combine_tokens = self.dispatcher.combine(output_tokens, dispatch_state)
         return combine_tokens
 
+    @property
+    def bias(self: Self) -> bool:
+        """Return whether the projections learn additive biases."""
+        return self.down_proj.bias is not None
+
+    def extra_repr(self: Self) -> str:
+        """
+        Return the extra representation of the module.
+
+        Returns:
+            A string describing the module configuration.
+
+        """
+        return (
+            f"num_groups={self.dispatcher.num_groups}, in_features={self.in_features}, "
+            f"hidden_features={self.hidden_features}, out_features={self.out_features}, "
+            f"bias={self.bias}, score_absorption={self.score_absorption}"
+        )
+
 
 class PlainDispatchedFeedForward(DispatchedFeedForward):
     """
@@ -818,6 +908,11 @@ class PlainDispatchedFeedForward(DispatchedFeedForward):
     def in_features(self: Self) -> int:
         """Return the size of each input sample."""
         return self.up_proj.in_features
+
+    @property
+    def hidden_features(self: Self) -> int:
+        """Return the size of the hidden projection."""
+        return self.down_proj.in_features
 
     @property
     def out_features(self: Self) -> int:
@@ -905,6 +1000,11 @@ class GatedDispatchedFeedForward(DispatchedFeedForward, GatedFeedForward):
     def in_features(self: Self) -> int:
         """Return the size of each input sample."""
         return self.gate_up_proj.in_features
+
+    @property
+    def hidden_features(self: Self) -> int:
+        """Return the size of the hidden projection."""
+        return self.down_proj.in_features
 
     @property
     def out_features(self: Self) -> int:
@@ -1025,6 +1125,19 @@ class RoutedFeedForward(Module):
         group_scores, group_indices = self.router(input)
         return self.dispatched_feed_forward(input, group_scores, group_indices)
 
+    def extra_repr(self: Self) -> str:
+        """
+        Return the extra representation of the module.
+
+        Returns:
+            A string describing the module configuration.
+
+        """
+        return (
+            f"num_groups={self.router.num_groups}, top_k={self.router.top_k}, "
+            f"in_features={self.in_features}, out_features={self.out_features}"
+        )
+
 
 class MixtureOfFeedForwards(Module):
     """
@@ -1134,3 +1247,16 @@ class MixtureOfFeedForwards(Module):
             return routed_output
 
         return routed_output + self.shared_feed_forward(input)
+
+    def extra_repr(self: Self) -> str:
+        """
+        Return the extra representation of the module.
+
+        Returns:
+            A string describing the module configuration.
+
+        """
+        return (
+            f"in_features={self.in_features}, out_features={self.out_features}, "
+            f"shared_feed_forward={self.shared_feed_forward is not None}"
+        )

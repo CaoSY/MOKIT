@@ -1454,6 +1454,11 @@ class _TestDispatchedFeedForward(DispatchedFeedForward):
         return self.up_proj.in_features
 
     @property
+    def hidden_features(self: Self) -> int:
+        """Return the size of the hidden projection."""
+        return self.down_proj.in_features
+
+    @property
     def out_features(self: Self) -> int:
         """Return the size of each output sample."""
         return self.down_proj.out_features
