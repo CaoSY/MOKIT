@@ -10,6 +10,7 @@ from mokit.nn.modules.attention import (
     InnerAttention,
     ScaledDotProductAttention,
 )
+from mokit.nn.modules.embedding import Embedding
 from mokit.nn.modules.feed_forward import (
     DenseFeedForward,
     DispatchedFeedForward,
@@ -46,6 +47,7 @@ __all__ = [
     "BatchedLinear",
     "DenseFeedForward",
     "DispatchedFeedForward",
+    "Embedding",
     "FeedForward",
     "FullAttention",
     "GatedDenseFeedForward",
