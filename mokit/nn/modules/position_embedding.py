@@ -47,6 +47,8 @@ class RotaryPositionEmbedding(PositionEmbedding):
           for example ``(T,)`` or ``(..., T)``.
 
     Attributes:
+        base: Base of the geometric progression used to compute the
+            per-pair angular frequencies.
         rotary_dim: Number of trailing channels rotated by this module.
         interleaved: Whether adjacent channel pairs are rotated.
         cos_sin_theta: Non-persistent cache of shape
@@ -126,6 +128,7 @@ class RotaryPositionEmbedding(PositionEmbedding):
 
         """
         super().__init__()
+        self.base = config.base
         self.rotary_dim = config.rotary_dim
         self.interleaved = config.interleaved
 
@@ -282,6 +285,19 @@ class RotaryPositionEmbedding(PositionEmbedding):
 
         return rotated_input[0] if len(rotated_input) == 1 else rotated_input
 
+    def extra_repr(self: Self) -> str:
+        """
+        Return the extra representation of the module.
+
+        Returns:
+            A string describing the module configuration.
+
+        """
+        return (
+            f"base={self.base}, rotary_dim={self.rotary_dim}, "
+            f"max_context_length={self.cos_sin_theta.size(0)}, interleaved={self.interleaved}"
+        )
+
 
 class PartialRotaryPositionEmbedding(RotaryPositionEmbedding):
     r"""
@@ -404,3 +420,13 @@ class PartialRotaryPositionEmbedding(RotaryPositionEmbedding):
         ]
 
         return partial_rotated_input[0] if len(partial_rotated_input) == 1 else partial_rotated_input
+
+    def extra_repr(self: Self) -> str:
+        """
+        Return the extra representation of the module.
+
+        Returns:
+            A string describing the module configuration.
+
+        """
+        return f"{super().extra_repr()}, rotary_part={self.rotary_part}"
