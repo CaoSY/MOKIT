@@ -27,6 +27,7 @@ from mokit.nn.modules.feed_forward import (
     RoutedFeedForward,
 )
 from mokit.nn.modules.linear import BatchedLinear, GroupedLinear, Identity, Linear
+from mokit.nn.modules.loss import MSELoss
 from mokit.nn.modules.module import Module
 from mokit.nn.modules.normalization import RMSNorm
 from mokit.nn.modules.position_embedding import (
@@ -60,6 +61,7 @@ __all__ = [
     "InnerAttention",
     "Linear",
     "LocalTokenDispatcher",
+    "MSELoss",
     "MixtureOfFeedForwards",
     "Module",
     "PReLU",
